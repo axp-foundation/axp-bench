@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import base64
 import glob
-import hashlib
 import json
 import math
 import os
@@ -66,6 +65,10 @@ class TaskResult:
     eval_ms: float
     other_ms: float
     screen_304_hits: int = 0
+    axp_wire_bytes: int = 0
+    model_payload_bytes: int = 0
+    a11y_unchanged_hits: int = 0
+    screen_skipped_model_uploads: int = 0
 
 
 def find_free_port() -> int:
@@ -200,13 +203,12 @@ def call_gemini(
                 continue
             raise
     assert resp is not None
-    raw_resp = resp.content
     data = resp.json()
 
     usage = data.get("usageMetadata", {})
     prompt_tok = int(usage.get("promptTokenCount", 0))
     out_tok = int(usage.get("candidatesTokenCount", 0))
-    wire_bytes = len(raw_req) + len(raw_resp)
+    model_payload_bytes = len(raw_req)
 
     text = ""
     candidates = data.get("candidates", [])
@@ -220,7 +222,7 @@ def call_gemini(
 
     if not text.strip():
         print("  [call_gemini] empty response text", flush=True)
-        return {}, prompt_tok, out_tok, wire_bytes
+        return {}, prompt_tok, out_tok, model_payload_bytes
 
     try:
         parsed = json.loads(text)
@@ -228,7 +230,7 @@ def call_gemini(
             parsed = {}
     except json.JSONDecodeError:
         parsed = {}
-    return parsed, prompt_tok, out_tok, wire_bytes
+    return parsed, prompt_tok, out_tok, model_payload_bytes
 
 
 def action_to_pyautogui(act: dict[str, Any]) -> str:
@@ -271,7 +273,8 @@ def run_visual_cu(
     instruction = task_cfg.get("instruction", "")
     prompt_toks = 0
     out_toks = 0
-    wire_bytes = 0
+    axp_wire_bytes = 0
+    model_payload_bytes = 0
     steps = 0
     obs_ms = 0.0
     llm_ms = 0.0
@@ -282,6 +285,8 @@ def run_visual_cu(
         steps = step
         obs_t0 = time.monotonic()
         png = obs.get("screenshot") if isinstance(obs, dict) else None
+        if isinstance(png, (bytes, bytearray)):
+            axp_wire_bytes += len(png)
         obs_note = f"Previous observation: {last_obs}\n" if last_obs else ""
         prompt = (
             f"You are controlling an Ubuntu 1920x1080 desktop.\n"
@@ -294,13 +299,13 @@ def run_visual_cu(
         obs_ms += (time.monotonic() - obs_t0) * 1000.0
 
         llm_t0 = time.monotonic()
-        act, pt, ot, wb = call_gemini(
+        act, pt, ot, mpb = call_gemini(
             model, api_key, prompt, image_bytes=png, image_mime="image/png"
         )
         llm_ms += (time.monotonic() - llm_t0) * 1000.0
         prompt_toks += pt
         out_toks += ot
-        wire_bytes += wb
+        model_payload_bytes += mpb
 
         if not isinstance(act, dict) or (not act.get("action") and act.get("done") is not True):
             print(f"  [visual-cu step {step}] invalid JSON -> retrying", flush=True)
@@ -338,13 +343,15 @@ def run_visual_cu(
         steps=steps,
         prompt_tokens=prompt_toks,
         output_tokens=out_toks,
-        wire_bytes=wire_bytes,
+        wire_bytes=axp_wire_bytes,
         reset_ms=round(reset_ms, 2),
         obs_ms=round(obs_ms, 2),
         llm_ms=round(llm_ms, 2),
         exec_ms=round(exec_ms, 2),
         eval_ms=round(eval_ms, 2),
         other_ms=round(other_ms, 2),
+        axp_wire_bytes=axp_wire_bytes,
+        model_payload_bytes=model_payload_bytes,
     )
 
 
@@ -398,12 +405,15 @@ def run_axp_cu(
 
     prompt_toks = 0
     out_toks = 0
-    wire_bytes = 0
+    axp_wire_bytes = 0
+    model_payload_bytes = 0
     steps = 0
     obs_ms = 0.0
     llm_ms = 0.0
     exec_ms = 0.0
     screen_304_hits = 0
+    a11y_unchanged_hits = 0
+    screen_skipped_model_uploads = 0
     last_screen_etag: str | None = None
 
     ui_caps = [
@@ -434,13 +444,14 @@ def run_axp_cu(
         rpc_id = 0
 
         def axp_rpc(method: str, params: dict[str, Any], timeout: int = 20) -> Any:
-            nonlocal rpc_id
+            nonlocal rpc_id, axp_wire_bytes
             rpc_id += 1
             r = requests.post(
                 f"{axp_base}/",
                 json={"jsonrpc": "2.0", "id": rpc_id, "method": method, "params": params},
                 timeout=timeout,
             )
+            axp_wire_bytes += len(r.content)
             r.raise_for_status()
             body = r.json()
             if "error" in body and body["error"] is not None:
@@ -464,7 +475,7 @@ def run_axp_cu(
         )
 
         def capture_jpeg() -> tuple[bytes | None, bool]:
-            nonlocal screen_304_hits, last_screen_etag
+            nonlocal screen_304_hits, last_screen_etag, axp_wire_bytes
             try:
                 headers = {"If-None-Match": last_screen_etag} if last_screen_etag else {}
                 r = requests.get(
@@ -473,6 +484,7 @@ def run_axp_cu(
                     headers=headers,
                     timeout=15,
                 )
+                axp_wire_bytes += len(r.content)
                 if r.status_code == 304:
                     screen_304_hits += 1
                     etag = r.headers.get("ETag")
@@ -487,34 +499,68 @@ def run_axp_cu(
             except Exception:
                 return None, False
 
+        def _compact_a11y(obj: Any, limit: int = 3500) -> str:
+            text = json.dumps(obj, separators=(",", ":"))
+            if len(text) > limit:
+                return text[:limit] + "...[truncated]"
+            return text
+
         history: list[str] = []
         last_obs: str | None = None
-        last_a11y_hash: str | None = None
+        a11y_seq: int | None = None
         need_jpeg = True
         for step in range(1, max_steps + 1):
             steps = step
             obs_t0 = time.monotonic()
             pending_jpeg, screen_unchanged = capture_jpeg() if (always_jpeg or need_jpeg) else (None, False)
             need_jpeg = False
-            screen_section = "[Screen unchanged since last step]\n" if screen_unchanged else ""
+            if screen_unchanged:
+                screen_skipped_model_uploads += 1
+                screen_section = "[screen unchanged since last step]\n"
+            else:
+                screen_section = ""
 
             a11y_section = ""
             if use_a11y:
+                delta_uri = (
+                    "desktop://a11y/delta"
+                    if a11y_seq is None
+                    else f"desktop://a11y/delta?since={a11y_seq}"
+                )
                 try:
-                    a11y = axp_rpc(
+                    delta_resp = axp_rpc(
                         "state.read",
-                        {"session_id": session_id, "cap_token": cap_token, "uri": "desktop://a11y"},
+                        {"session_id": session_id, "cap_token": cap_token, "uri": delta_uri},
                         timeout=15,
                     )
-                    a11y_json = json.dumps(a11y, sort_keys=True)
-                    a11y_hash = hashlib.sha256(a11y_json.encode("utf-8")).hexdigest()
-                    if last_a11y_hash is not None and a11y_hash == last_a11y_hash:
-                        a11y_text = "[AT-SPI unchanged]"
+                    if isinstance(delta_resp, str):
+                        delta_resp = json.loads(delta_resp)
+                    if isinstance(delta_resp, dict) and "seq" in delta_resp:
+                        a11y_seq = delta_resp["seq"]
+                        if delta_resp.get("unchanged") is True:
+                            a11y_unchanged_hits += 1
+                            a11y_text = "[a11y unchanged]"
+                        elif delta_resp.get("full_reset") or delta_resp.get("snapshot") is not None:
+                            a11y_text = _compact_a11y(delta_resp.get("snapshot", delta_resp))
+                        else:
+                            delta_only = {
+                                k: delta_resp[k]
+                                for k in ("added", "changed", "removed")
+                                if delta_resp.get(k)
+                            }
+                            a11y_text = _compact_a11y(delta_only)
                     else:
-                        last_a11y_hash = a11y_hash
-                        a11y_text = a11y_json
-                except Exception as e:
-                    a11y_text = json.dumps({"error": str(e)})
+                        a11y_text = _compact_a11y(delta_resp)
+                except Exception:
+                    try:
+                        a11y = axp_rpc(
+                            "state.read",
+                            {"session_id": session_id, "cap_token": cap_token, "uri": "desktop://a11y"},
+                            timeout=15,
+                        )
+                        a11y_text = _compact_a11y(a11y)
+                    except Exception as e:
+                        a11y_text = json.dumps({"error": str(e)})
                 a11y_section = f"Desktop a11y state: {a11y_text}\n"
 
             if history:
@@ -527,7 +573,8 @@ def run_axp_cu(
                 tool_sigs = (
                     "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
                     "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), shell_exec(command), "
-                    "resource_inspect_state(path), resource_coherent_exec(path, command), "
+                    "resource_inspect_state(path), "
+                    "resource_coherent_exec(command, path?, readiness_command?, verify_command?), "
                     "office_inspect_sheet(path, sheet?), "
                     "office_edit_cells(path, edits, sheet?), "
                     "office_inspect_doc(path, start_block?, max_blocks?), "
@@ -543,7 +590,9 @@ def run_axp_cu(
                     "and office_inspect_doc + office_edit_doc for .docx documents. "
                     "Use resource_inspect_state before mutating files open in desktop apps (such as LibreOffice). "
                     "NEVER run raw pkill/kill on open desktop apps (Chrome, LibreOffice, etc.); "
-                    "use resource_coherent_exec(path, command) so the app is closed cleanly and relaunched with its original flags. "
+                    "use resource_coherent_exec(command, path?, readiness_command?, verify_command?) so open apps are closed cleanly, "
+                    "relaunched with original flags, awaited with readiness_command, and confirmed with verify_command "
+                    "(e.g., to confirm config/service changes took effect, not just written to disk). "
                     "Use shell_exec (bash/python3/gsettings/dconf/etc.) when it solves or verifies the task directly; "
                     "if an app already has a file open and you modify it on disk, save/close or use GUI (ui_click/ui_hotkey) "
                     "so the saved file reflects your changes. Verify the final state before returning tool=\"done\"."
@@ -578,13 +627,13 @@ def run_axp_cu(
             obs_ms += (time.monotonic() - obs_t0) * 1000.0
 
             llm_t0 = time.monotonic()
-            act, pt, ot, wb = call_gemini(
+            act, pt, ot, mpb = call_gemini(
                 model, api_key, prompt, image_bytes=pending_jpeg, image_mime="image/jpeg"
             )
             llm_ms += (time.monotonic() - llm_t0) * 1000.0
             prompt_toks += pt
             out_toks += ot
-            wire_bytes += wb
+            model_payload_bytes += mpb
 
             if not isinstance(act, dict) or (not act.get("tool") and act.get("done") is not True):
                 print(f"  [{mode} step {step}] invalid JSON -> retrying", flush=True)
@@ -653,7 +702,7 @@ def run_axp_cu(
         steps=steps,
         prompt_tokens=prompt_toks,
         output_tokens=out_toks,
-        wire_bytes=wire_bytes,
+        wire_bytes=axp_wire_bytes,
         reset_ms=round(reset_ms, 2),
         obs_ms=round(obs_ms, 2),
         llm_ms=round(llm_ms, 2),
@@ -661,14 +710,18 @@ def run_axp_cu(
         eval_ms=round(eval_ms, 2),
         other_ms=round(other_ms, 2),
         screen_304_hits=screen_304_hits,
+        axp_wire_bytes=axp_wire_bytes,
+        model_payload_bytes=model_payload_bytes,
+        a11y_unchanged_hits=a11y_unchanged_hits,
+        screen_skipped_model_uploads=screen_skipped_model_uploads,
     )
 
 
 def print_summary(results: list[TaskResult]) -> None:
     print(
-        "\nMode              | Avg Score | Pass (>=1.0) | Agent(s) | Wall(s) | Reset(ms) | Obs(ms) | LLM(ms) | Exec(ms) | Eval(ms) | Other(ms) | Steps/task | 304/task | Tok/task | Bytes/task | vs Old CU (660s) | vs Skydive (120s)"
+        "\nMode              | Avg Score | Pass (>=1.0) | Agent(s) | Wall(s) | Reset(ms) | Obs(ms) | LLM(ms) | Exec(ms) | Eval(ms) | Other(ms) | Steps/task | 304/task | SkipImg | A11yHit | Tok/task | AXPWire/t  | ModelPay/t | vs Old CU (660s) | vs Skydive (120s)"
     )
-    print("-" * 201)
+    print("-" * 234)
     mode_order = ["visual-cu", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
     seen = set(mode_order)
     for r in results:
@@ -692,14 +745,17 @@ def print_summary(results: list[TaskResult]) -> None:
         mean_other = sum(r.other_ms for r in rows) / n
         steps = sum(r.steps for r in rows) / n
         hits_304 = sum(r.screen_304_hits for r in rows) / n
+        skip_img = sum(r.screen_skipped_model_uploads for r in rows) / n
+        a11y_hits = sum(r.a11y_unchanged_hits for r in rows) / n
         toks = sum(r.prompt_tokens + r.output_tokens for r in rows) / n
-        wbytes = sum(r.wire_bytes for r in rows) / n
+        wbytes = sum(r.axp_wire_bytes or r.wire_bytes for r in rows) / n
+        mpbytes = sum(r.model_payload_bytes for r in rows) / n
         vs_old = 660.0 / max(mean_wall_s, 0.01)
         vs_sky = 120.0 / max(mean_wall_s, 0.01)
         print(
             f"{mode:<17} | {avg_score:>9.3f} | {passed:>5}/{n:<6} | {mean_agent_s:>8.2f} | {mean_wall_s:>7.2f} | "
             f"{mean_reset:>9.0f} | {mean_obs:>7.0f} | {mean_llm:>7.0f} | {mean_exec:>8.0f} | {mean_eval:>8.0f} | {mean_other:>9.0f} | "
-            f"{steps:>10.1f} | {hits_304:>8.1f} | {toks:>8.0f} | {wbytes:>10.0f} | {vs_old:>14.2f}x | {vs_sky:>15.2f}x"
+            f"{steps:>10.1f} | {hits_304:>8.1f} | {skip_img:>7.1f} | {a11y_hits:>7.1f} | {toks:>8.0f} | {wbytes:>10.0f} | {mpbytes:>10.0f} | {vs_old:>14.2f}x | {vs_sky:>15.2f}x"
         )
 
 
@@ -775,6 +831,7 @@ def main() -> int:
                 task_id_val = rec.get("task_id")
                 if not mode_val or not domain_val or not task_id_val:
                     continue
+                wire_val = int(rec.get("axp_wire_bytes", rec.get("wire_bytes", 0)))
                 tr = TaskResult(
                     mode=str(mode_val),
                     domain=str(domain_val),
@@ -785,7 +842,7 @@ def main() -> int:
                     steps=int(rec.get("steps", 0)),
                     prompt_tokens=int(rec.get("prompt_tokens", 0)),
                     output_tokens=int(rec.get("output_tokens", 0)),
-                    wire_bytes=int(rec.get("wire_bytes", 0)),
+                    wire_bytes=wire_val,
                     reset_ms=float(rec.get("reset_ms", 0.0)),
                     obs_ms=float(rec.get("obs_ms", 0.0)),
                     llm_ms=float(rec.get("llm_ms", 0.0)),
@@ -793,6 +850,10 @@ def main() -> int:
                     eval_ms=float(rec.get("eval_ms", 0.0)),
                     other_ms=float(rec.get("other_ms", 0.0)),
                     screen_304_hits=int(rec.get("screen_304_hits", 0)),
+                    axp_wire_bytes=wire_val,
+                    model_payload_bytes=int(rec.get("model_payload_bytes", 0)),
+                    a11y_unchanged_hits=int(rec.get("a11y_unchanged_hits", 0)),
+                    screen_skipped_model_uploads=int(rec.get("screen_skipped_model_uploads", 0)),
                 )
                 results.append(tr)
                 completed.add((tr.mode, tr.domain, tr.task_id))
@@ -851,7 +912,9 @@ def main() -> int:
                             f"agent={res.agent_s:.2f}s wall={res.wall_s:.2f}s "
                             f"(reset={res.reset_ms:.0f}ms obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms "
                             f"exec={res.exec_ms:.0f}ms eval={res.eval_ms:.0f}ms other={res.other_ms:.0f}ms) "
-                            f"steps={res.steps} 304={res.screen_304_hits} tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
+                            f"steps={res.steps} 304={res.screen_304_hits} skip_img={res.screen_skipped_model_uploads} "
+                            f"a11y_hit={res.a11y_unchanged_hits} tok={res.prompt_tokens + res.output_tokens} "
+                            f"axp_wire={res.axp_wire_bytes} model_payload={res.model_payload_bytes}"
                         )
                     except Exception as exc:
                         print(

@@ -80,7 +80,7 @@ def summarize_mode(rows: list[dict[str, Any]]) -> dict[str, float | int]:
         int(r.get("prompt_tokens", 0)) + int(r.get("output_tokens", 0))
         for r in rows
     ) / n
-    mean_bytes = sum(int(r.get("wire_bytes", 0)) for r in rows) / n
+    mean_bytes = sum(int(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in rows) / n
     return {
         "n": n,
         "passed": passed,
@@ -100,8 +100,30 @@ def render_matched_section(
     retest_path: Path | None,
 ) -> list[str]:
     lines: list[str] = []
-    visual_rows = [r for r in matched_records if r["mode"] == "visual-cu"]
-    hybrid_rows = [r for r in matched_records if r["mode"] == "axp-cu-hybrid"]
+
+    ordered_tasks: list[tuple[str, str]] = []
+    seen_tasks: set[tuple[str, str]] = set()
+    for r in matched_records:
+        key = (str(r["domain"]), str(r["task_id"]))
+        if key not in seen_tasks:
+            seen_tasks.add(key)
+            ordered_tasks.append(key)
+
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {
+        (str(r["mode"]), str(r["domain"]), str(r["task_id"])): r
+        for r in matched_records
+    }
+
+    visual_rows = [
+        by_key[("visual-cu", dom, tid)]
+        for dom, tid in ordered_tasks
+        if ("visual-cu", dom, tid) in by_key
+    ]
+    hybrid_rows = [
+        by_key[("axp-cu-hybrid", dom, tid)]
+        for dom, tid in ordered_tasks
+        if ("axp-cu-hybrid", dom, tid) in by_key
+    ]
 
     # Build overlay if retest records exist
     retest_map: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -119,7 +141,7 @@ def render_matched_section(
         else:
             overlay_rows.append(rec)
 
-    task_count = len({(str(r["domain"]), str(r["task_id"])) for r in matched_records})
+    task_count = len(ordered_tasks)
     lines.append(f"## 1. {task_count}-Task Matched OSWorld 2.1 Summary")
     lines.append("")
     lines.append(f"Source: `{matched_path.name}`" + (f" + `{retest_path.name}`" if retest_path and overlaid_tasks else ""))
@@ -179,19 +201,6 @@ def render_matched_section(
         "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |"
     )
 
-    ordered_tasks: list[tuple[str, str]] = []
-    seen_tasks: set[tuple[str, str]] = set()
-    for r in matched_records:
-        key = (str(r["domain"]), str(r["task_id"]))
-        if key not in seen_tasks:
-            seen_tasks.add(key)
-            ordered_tasks.append(key)
-
-    by_key: dict[tuple[str, str, str], dict[str, Any]] = {
-        (str(r["mode"]), str(r["domain"]), str(r["task_id"])): r
-        for r in matched_records
-    }
-
     for dom, tid in ordered_tasks:
         v = by_key.get(("visual-cu", dom, tid))
         h = by_key.get(("axp-cu-hybrid", dom, tid))
@@ -199,16 +208,19 @@ def render_matched_section(
 
         v_score = f"{float(v['score']):.2f}" if v else "N/A"
         v_agent = f"{float(v.get('agent_s', 0.0)):.2f}" if v else "N/A"
-        v_bytes = fmt_bytes(float(v.get("wire_bytes", 0))) if v else "N/A"
+        v_bytes = fmt_bytes(float(v.get("axp_wire_bytes", v.get("wire_bytes", 0)))) if v else "N/A"
 
         if h and o:
             h_score = f"{float(h['score']):.2f} -> {float(o['score']):.2f}[^1]"
             h_agent = f"{float(h.get('agent_s', 0.0)):.2f} ({float(o.get('agent_s', 0.0)):.2f})"
-            h_bytes = f"{fmt_bytes(float(h.get('wire_bytes', 0)))} ({fmt_bytes(float(o.get('wire_bytes', 0)))})"
+            h_bytes = (
+                f"{fmt_bytes(float(h.get('axp_wire_bytes', h.get('wire_bytes', 0))))} "
+                f"({fmt_bytes(float(o.get('axp_wire_bytes', o.get('wire_bytes', 0))))})"
+            )
         elif h:
             h_score = f"{float(h['score']):.2f}"
             h_agent = f"{float(h.get('agent_s', 0.0)):.2f}"
-            h_bytes = fmt_bytes(float(h.get("wire_bytes", 0)))
+            h_bytes = fmt_bytes(float(h.get("axp_wire_bytes", h.get("wire_bytes", 0))))
         else:
             h_score = h_agent = h_bytes = "N/A"
 
@@ -233,10 +245,10 @@ def render_ablation_section(
         lines.append("Source: *(not yet recorded)*")
     lines.append("")
     lines.append(
-        "| Mode | Score | Agent (s) | Wall (s) | Obs (ms) | LLM (ms) | Exec (ms) | Steps | 304 Hits | Tokens | Wire Bytes |"
+        "| Mode | Score | Agent (s) | Wall (s) | Obs (ms) | LLM (ms) | Exec (ms) | Steps | 304 Hits | Tokens | AXP Wire | Model Payload |"
     )
     lines.append(
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
     )
 
     by_mode: dict[str, list[dict[str, Any]]] = {}
@@ -249,7 +261,7 @@ def render_ablation_section(
             lines.append(
                 f"| `{mode}` | N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | "
                 f"N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | "
-                f"N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | N/A (not recorded) |"
+                f"N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | — |"
             )
             continue
         n = len(rows)
@@ -265,11 +277,13 @@ def render_ablation_section(
             int(r.get("prompt_tokens", 0)) + int(r.get("output_tokens", 0))
             for r in rows
         ) / n
-        wbytes = sum(int(r.get("wire_bytes", 0)) for r in rows) / n
+        wbytes = sum(int(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in rows) / n
+        mp_vals = [int(r["model_payload_bytes"]) for r in rows if r.get("model_payload_bytes") is not None]
+        mp_str = fmt_bytes(sum(mp_vals) / len(mp_vals)) if mp_vals else "—"
         lines.append(
             f"| `{mode}` | {score:.2f} | {agent_s:.2f} | {wall_s:.2f} | "
             f"{obs_ms:.0f} | {llm_ms:.0f} | {exec_ms:.0f} | "
-            f"{steps:.1f} | {hits_304:.1f} | {toks:,.0f} | {fmt_bytes(wbytes)} |"
+            f"{steps:.1f} | {hits_304:.1f} | {toks:,.0f} | {fmt_bytes(wbytes)} | {mp_str} |"
         )
     lines.append("")
     return lines
