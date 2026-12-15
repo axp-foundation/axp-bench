@@ -52,14 +52,18 @@ class TaskResult:
     domain: str
     task_id: str
     score: float
+    agent_s: float
     wall_s: float
     steps: int
     prompt_tokens: int
     output_tokens: int
     wire_bytes: int
+    reset_ms: float
     obs_ms: float
     llm_ms: float
     exec_ms: float
+    eval_ms: float
+    other_ms: float
 
 
 def find_free_port() -> int:
@@ -198,7 +202,9 @@ def run_visual_cu(
     max_steps: int,
 ) -> TaskResult:
     t0 = time.monotonic()
+    reset_t0 = time.monotonic()
     obs = env.reset(task_config=task_cfg)
+    reset_ms = (time.monotonic() - reset_t0) * 1000.0
     instruction = task_cfg.get("instruction", "")
     prompt_toks = 0
     out_toks = 0
@@ -237,20 +243,30 @@ def run_visual_cu(
         if done or code == "DONE":
             break
 
+    eval_t0 = time.monotonic()
     score = float(env.evaluate())
+    eval_ms = (time.monotonic() - eval_t0) * 1000.0
+    wall_s = time.monotonic() - t0
+    wall_ms = wall_s * 1000.0
+    other_ms = max(0.0, wall_ms - (reset_ms + obs_ms + llm_ms + exec_ms + eval_ms))
+    agent_s = (obs_ms + llm_ms + exec_ms + other_ms) / 1000.0
     return TaskResult(
         mode="visual-cu",
         domain=domain,
         task_id=str(task_cfg.get("id", "unknown")),
         score=score,
-        wall_s=time.monotonic() - t0,
+        agent_s=round(agent_s, 4),
+        wall_s=round(wall_s, 4),
         steps=steps,
         prompt_tokens=prompt_toks,
         output_tokens=out_toks,
         wire_bytes=wire_bytes,
+        reset_ms=round(reset_ms, 2),
         obs_ms=round(obs_ms, 2),
         llm_ms=round(llm_ms, 2),
         exec_ms=round(exec_ms, 2),
+        eval_ms=round(eval_ms, 2),
+        other_ms=round(other_ms, 2),
     )
 
 
@@ -278,7 +294,9 @@ def run_axp_cu(
     if mode == "axp-cu":
         mode = "axp-cu-hybrid"
     t0 = time.monotonic()
+    reset_t0 = time.monotonic()
     env.reset(task_config=task_cfg)
+    reset_ms = (time.monotonic() - reset_t0) * 1000.0
     instruction = task_cfg.get("instruction", "")
 
     vm_port = getattr(env.provider, "server_port", 5000)
@@ -372,6 +390,7 @@ def run_axp_cu(
                 return None
 
         history: list[str] = []
+        last_obs: str | None = None
         last_a11y_hash: str | None = None
         need_jpeg = True
         for step in range(1, max_steps + 1):
@@ -399,7 +418,12 @@ def run_axp_cu(
                     a11y_text = json.dumps({"error": str(e)})
                 a11y_section = f"Desktop a11y state: {a11y_text}\n"
 
-            hist_text = "\n".join(history[-8:]) if history else "(none yet)"
+            if history:
+                older = history[-8:-1]
+                hist_entries = older + ([last_obs] if last_obs else [])
+                hist_text = "\n".join(hist_entries)
+            else:
+                hist_text = "(none yet)"
             if mode == "axp-cu-hybrid":
                 tool_sigs = (
                     "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
@@ -468,9 +492,10 @@ def run_axp_cu(
                     timeout=25,
                 )
                 result_obj = job_res.get("result") if isinstance(job_res, dict) else job_res
-                obs_summary = json.dumps(result_obj)[:1000]
+                budget = 6000 if tool in ("office_inspect_sheet", "resource_inspect_state") else 1600
+                obs_summary = json.dumps(result_obj)[:budget]
             except Exception as e:
-                obs_summary = f"error: {e}"
+                obs_summary = f"error: {e}"[:1600]
             if tool in ("ui_click", "ui_type", "ui_hotkey", "ui_scroll"):
                 time.sleep(0.5)
                 need_jpeg = True
@@ -478,7 +503,9 @@ def run_axp_cu(
                 time.sleep(0.15)
             exec_ms += (time.monotonic() - exec_t0) * 1000.0
             print(f"  [{mode} step {step}] {tool}({json.dumps(args)[:120]}) -> {obs_summary[:140]}", flush=True)
-            history.append(f"step {step}: {tool}({json.dumps(args)[:200]}) -> {obs_summary}")
+            args_str = json.dumps(args)[:200]
+            last_obs = f"step {step}: {tool}({args_str}) -> {obs_summary}"
+            history.append(f"step {step}: {tool}({args_str}) -> {obs_summary[:400]}")
     finally:
         proc.terminate()
         try:
@@ -486,28 +513,38 @@ def run_axp_cu(
         except subprocess.TimeoutExpired:
             proc.kill()
 
+    eval_t0 = time.monotonic()
     score = float(env.evaluate())
+    eval_ms = (time.monotonic() - eval_t0) * 1000.0
+    wall_s = time.monotonic() - t0
+    wall_ms = wall_s * 1000.0
+    other_ms = max(0.0, wall_ms - (reset_ms + obs_ms + llm_ms + exec_ms + eval_ms))
+    agent_s = (obs_ms + llm_ms + exec_ms + other_ms) / 1000.0
     return TaskResult(
         mode=mode,
         domain=domain,
         task_id=str(task_cfg.get("id", "unknown")),
         score=score,
-        wall_s=time.monotonic() - t0,
+        agent_s=round(agent_s, 4),
+        wall_s=round(wall_s, 4),
         steps=steps,
         prompt_tokens=prompt_toks,
         output_tokens=out_toks,
         wire_bytes=wire_bytes,
+        reset_ms=round(reset_ms, 2),
         obs_ms=round(obs_ms, 2),
         llm_ms=round(llm_ms, 2),
         exec_ms=round(exec_ms, 2),
+        eval_ms=round(eval_ms, 2),
+        other_ms=round(other_ms, 2),
     )
 
 
 def print_summary(results: list[TaskResult]) -> None:
     print(
-        "\nMode              | Avg Score | Pass (>=1.0) | Mean(s) | Obs(ms) | LLM(ms) | Exec(ms) | Steps/task | Tok/task | Bytes/task | vs Old CU (660s) | vs Skydive (120s)"
+        "\nMode              | Avg Score | Pass (>=1.0) | Agent(s) | Wall(s) | Reset(ms) | Obs(ms) | LLM(ms) | Exec(ms) | Eval(ms) | Other(ms) | Steps/task | Tok/task | Bytes/task | vs Old CU (660s) | vs Skydive (120s)"
     )
-    print("-" * 150)
+    print("-" * 190)
     mode_order = ["visual-cu", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
     seen = set(mode_order)
     for r in results:
@@ -521,18 +558,22 @@ def print_summary(results: list[TaskResult]) -> None:
         n = len(rows)
         avg_score = sum(r.score for r in rows) / n
         passed = sum(1 for r in rows if r.score >= 1.0)
-        mean_s = sum(r.wall_s for r in rows) / n
+        mean_agent_s = sum(r.agent_s for r in rows) / n
+        mean_wall_s = sum(r.wall_s for r in rows) / n
+        mean_reset = sum(r.reset_ms for r in rows) / n
         mean_obs = sum(r.obs_ms for r in rows) / n
         mean_llm = sum(r.llm_ms for r in rows) / n
         mean_exec = sum(r.exec_ms for r in rows) / n
+        mean_eval = sum(r.eval_ms for r in rows) / n
+        mean_other = sum(r.other_ms for r in rows) / n
         steps = sum(r.steps for r in rows) / n
         toks = sum(r.prompt_tokens + r.output_tokens for r in rows) / n
         wbytes = sum(r.wire_bytes for r in rows) / n
-        vs_old = 660.0 / max(mean_s, 0.01)
-        vs_sky = 120.0 / max(mean_s, 0.01)
+        vs_old = 660.0 / max(mean_wall_s, 0.01)
+        vs_sky = 120.0 / max(mean_wall_s, 0.01)
         print(
-            f"{mode:<17} | {avg_score:>9.3f} | {passed:>5}/{n:<6} | {mean_s:>7.2f} | "
-            f"{mean_obs:>7.0f} | {mean_llm:>7.0f} | {mean_exec:>8.0f} | "
+            f"{mode:<17} | {avg_score:>9.3f} | {passed:>5}/{n:<6} | {mean_agent_s:>8.2f} | {mean_wall_s:>7.2f} | "
+            f"{mean_reset:>9.0f} | {mean_obs:>7.0f} | {mean_llm:>7.0f} | {mean_exec:>8.0f} | {mean_eval:>8.0f} | {mean_other:>9.0f} | "
             f"{steps:>10.1f} | {toks:>8.0f} | {wbytes:>10.0f} | {vs_old:>14.2f}x | {vs_sky:>15.2f}x"
         )
 
@@ -606,7 +647,9 @@ def main() -> int:
                 results.append(res)
                 print(
                     f"[{res.mode}] {res.domain}/{res.task_id}: score={res.score:.2f} "
-                    f"wall={res.wall_s:.2f}s (obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms exec={res.exec_ms:.0f}ms) "
+                    f"agent={res.agent_s:.2f}s wall={res.wall_s:.2f}s "
+                    f"(reset={res.reset_ms:.0f}ms obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms "
+                    f"exec={res.exec_ms:.0f}ms eval={res.eval_ms:.0f}ms other={res.other_ms:.0f}ms) "
                     f"steps={res.steps} tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
                 )
     finally:
