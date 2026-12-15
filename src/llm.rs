@@ -24,6 +24,8 @@ pub enum LlmMode {
     AxpAgent,
     McpAgent,
     VisualAgent,
+    AxpCuLocalVisual,
+    DualSpeed,
     All,
 }
 
@@ -33,6 +35,8 @@ impl LlmMode {
             Self::AxpAgent => "axp-agent",
             Self::McpAgent => "mcp-agent",
             Self::VisualAgent => "visual-agent",
+            Self::AxpCuLocalVisual => "axp-cu-local-visual",
+            Self::DualSpeed => "dual-speed",
             Self::All => "all",
         }
     }
@@ -42,6 +46,8 @@ impl LlmMode {
             Self::AxpAgent => "AXP Agent",
             Self::McpAgent => "MCP Agent",
             Self::VisualAgent => "Visual Computer Use",
+            Self::AxpCuLocalVisual => "AXP-CU Local Visual",
+            Self::DualSpeed => "Dual Speed",
             Self::All => "All",
         }
     }
@@ -409,22 +415,41 @@ pub fn render_grid_png(target_x: u8, target_y: u8) -> Vec<u8> {
 pub async fn run_llm_bench(
     cfg: &LlmBenchConfig,
 ) -> Result<Vec<LlmBenchReport>, Box<dyn std::error::Error + Send + Sync>> {
-    let api_key = std::env::var(&cfg.api_key_env).map_err(|_| {
-        format!(
-            "missing API key env var '{}' (set it before running `axp-bench llm`)",
-            cfg.api_key_env
-        )
-    })?;
-    if api_key.trim().is_empty() {
-        return Err(format!("API key env var '{}' is empty", cfg.api_key_env).into());
-    }
-
     let modes = match cfg.mode {
         LlmMode::All => vec![LlmMode::AxpAgent, LlmMode::McpAgent, LlmMode::VisualAgent],
+        LlmMode::DualSpeed => vec![
+            LlmMode::VisualAgent,
+            LlmMode::AxpAgent,
+            LlmMode::AxpCuLocalVisual,
+        ],
         other => vec![other],
     };
 
-    let mut client = GeminiClient::new(api_key, cfg.model.clone(), cfg.no_thinking)?;
+    let needs_llm = modes.iter().any(|m| {
+        matches!(
+            m,
+            LlmMode::AxpAgent | LlmMode::McpAgent | LlmMode::VisualAgent
+        )
+    });
+    let mut client = if needs_llm {
+        let api_key = std::env::var(&cfg.api_key_env).map_err(|_| {
+            format!(
+                "missing API key env var '{}' (set it before running `axp-bench llm`)",
+                cfg.api_key_env
+            )
+        })?;
+        if api_key.trim().is_empty() {
+            return Err(format!("API key env var '{}' is empty", cfg.api_key_env).into());
+        }
+        Some(GeminiClient::new(
+            api_key,
+            cfg.model.clone(),
+            cfg.no_thinking,
+        )?)
+    } else {
+        None
+    };
+
     let mut reports = Vec::with_capacity(modes.len());
     let mut tracks = Vec::with_capacity(modes.len());
 
@@ -437,10 +462,20 @@ pub async fn run_llm_bench(
             cfg.catalog_tools
         );
         let track = match mode {
-            LlmMode::AxpAgent => run_axp_agent(cfg, &mut client).await?,
-            LlmMode::McpAgent => run_mcp_agent(cfg, &mut client).await?,
-            LlmMode::VisualAgent => run_visual_agent(cfg, &mut client).await?,
-            LlmMode::All => unreachable!(),
+            LlmMode::AxpAgent => {
+                let c = client.as_mut().ok_or("missing Gemini client")?;
+                run_axp_agent(cfg, c).await?
+            }
+            LlmMode::McpAgent => {
+                let c = client.as_mut().ok_or("missing Gemini client")?;
+                run_mcp_agent(cfg, c).await?
+            }
+            LlmMode::VisualAgent => {
+                let c = client.as_mut().ok_or("missing Gemini client")?;
+                run_visual_agent(cfg, c).await?
+            }
+            LlmMode::AxpCuLocalVisual => run_axp_cu_local_visual(cfg).await?,
+            LlmMode::DualSpeed | LlmMode::All => unreachable!(),
         };
         reports.push(track.summary.clone());
         tracks.push(track);
@@ -522,20 +557,22 @@ impl ActionAccum {
         self.prompt_tokens += llm.prompt_tokens;
         self.output_tokens += llm.output_tokens;
         self.wire_bytes += wire;
-        self.events.push(TraceEvent {
-            t_ms,
-            target_x,
-            target_y,
-            click_x: llm.x,
-            click_y: llm.y,
-            hit,
-            reaction_ms: total as f64 / 1_000_000.0,
-            obs_ms: obs_ns as f64 / 1_000_000.0,
-            llm_ms: llm.llm_ns as f64 / 1_000_000.0,
-            exec_ms: exec_ns as f64 / 1_000_000.0,
-            tokens: llm.prompt_tokens + llm.output_tokens,
-            wire_bytes: wire,
-        });
+        if self.events.len() < 5_000 {
+            self.events.push(TraceEvent {
+                t_ms,
+                target_x,
+                target_y,
+                click_x: llm.x,
+                click_y: llm.y,
+                hit,
+                reaction_ms: total as f64 / 1_000_000.0,
+                obs_ms: obs_ns as f64 / 1_000_000.0,
+                llm_ms: llm.llm_ns as f64 / 1_000_000.0,
+                exec_ms: exec_ns as f64 / 1_000_000.0,
+                tokens: llm.prompt_tokens + llm.output_tokens,
+                wire_bytes: wire,
+            });
+        }
     }
 
     fn into_track(self, mode: LlmMode, cfg: &LlmBenchConfig) -> TraceTrack {
@@ -690,6 +727,124 @@ async fn run_axp_agent(
     drop(session);
     server.shutdown().await;
     Ok(acc.into_track(LlmMode::AxpAgent, cfg))
+}
+
+async fn run_axp_cu_local_visual(
+    cfg: &LlmBenchConfig,
+) -> Result<TraceTrack, Box<dyn std::error::Error + Send + Sync>> {
+    let engine = SquareEngine::new(cfg.seed);
+    let runtime = build_bench_runtime_with_catalog(engine.clone(), cfg.catalog_tools);
+
+    #[cfg(unix)]
+    let server = AxpServerHandle::start_unix_runtime(runtime).await?;
+    #[cfg(not(unix))]
+    let server = AxpServerHandle::start_tcp_runtime(runtime).await?;
+
+    let mut caps = Vec::with_capacity(cfg.catalog_tools + 1);
+    caps.push(Capability(format!("tool:{CLICK_CAPABILITY}")));
+    for i in 0..cfg.catalog_tools {
+        caps.push(Capability(format!("tool:tool_{i:03}")));
+    }
+
+    let client = server.client.clone();
+    let mut session = AxpReactiveSession::connect_with_caps(client, caps, true).await?;
+
+    let mut acc = ActionAccum::default();
+    let mut warmup_left = cfg.warmup_hits;
+    let mut deadline = if warmup_left == 0 {
+        Some(Instant::now() + Duration::from_secs(cfg.duration_secs))
+    } else {
+        None
+    };
+
+    loop {
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                break;
+            }
+        }
+
+        let t_obs0 = Instant::now();
+        let target = session
+            .cur_target
+            .unwrap_or_else(|| TargetView::from(engine.current_target()));
+        let png = render_grid_png(target.x, target.y);
+        let obs_ns = t_obs0.elapsed().as_nanos() as u64;
+
+        let t_det0 = Instant::now();
+        let detected = axp_cu_reactive::detect_grid_target_from_bytes(
+            &png,
+            axp_cu_reactive::GridSpec::default(),
+        )?
+        .ok_or_else(|| std::io::Error::other("axp-cu-reactive did not detect a target square"))?;
+        let detect_ns = t_det0.elapsed().as_nanos() as u64;
+
+        let t_exec0 = Instant::now();
+        let req_args = json!({ "x": detected.x, "y": detected.y });
+        let rpc_req_bytes = serde_json::to_vec(&req_args)?.len() as u64;
+        let job_resp = session
+            .client
+            .run_tool_sync(
+                &session.session_id,
+                &session.cap_token,
+                CLICK_CAPABILITY,
+                req_args,
+                5000,
+            )
+            .await?;
+        let result = job_resp.result.ok_or("missing job result")?;
+        let rpc_resp_bytes = serde_json::to_vec(&result)?.len() as u64;
+        let out: ClickOutput = serde_json::from_value(result)?;
+
+        if out.hit {
+            if let Some(sub) = session.subscription.as_mut() {
+                if sub.next_event().await?.is_none() {
+                    return Err("SSE state subscription closed".into());
+                }
+            }
+            session.cur_target = out.next;
+        }
+        let exec_ns = t_exec0.elapsed().as_nanos() as u64;
+
+        if warmup_left > 0 {
+            warmup_left -= 1;
+            if warmup_left == 0 {
+                deadline = Some(Instant::now() + Duration::from_secs(cfg.duration_secs));
+            }
+        } else {
+            let t_ms = deadline
+                .map(|dl| {
+                    let total = Duration::from_secs(cfg.duration_secs);
+                    let rem = dl.saturating_duration_since(Instant::now());
+                    total.saturating_sub(rem).as_secs_f64() * 1000.0
+                })
+                .unwrap_or(0.0);
+            let llm_res = LlmCallResult {
+                x: detected.x as u8,
+                y: detected.y as u8,
+                llm_ns: detect_ns,
+                prompt_tokens: 0,
+                output_tokens: 0,
+                req_bytes: png.len() as u64,
+                resp_bytes: 0,
+            };
+            acc.record(
+                false,
+                t_ms,
+                target.x,
+                target.y,
+                out.hit,
+                obs_ns,
+                &llm_res,
+                exec_ns,
+                rpc_req_bytes + rpc_resp_bytes,
+            );
+        }
+    }
+
+    drop(session);
+    server.shutdown().await;
+    Ok(acc.into_track(LlmMode::AxpCuLocalVisual, cfg))
 }
 
 async fn run_mcp_agent(

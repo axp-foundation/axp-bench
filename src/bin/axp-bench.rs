@@ -118,6 +118,8 @@ enum CliLlmMode {
     AxpAgent,
     McpAgent,
     VisualAgent,
+    AxpCuLocalVisual,
+    DualSpeed,
     All,
 }
 
@@ -127,6 +129,8 @@ impl From<CliLlmMode> for LlmMode {
             CliLlmMode::AxpAgent => Self::AxpAgent,
             CliLlmMode::McpAgent => Self::McpAgent,
             CliLlmMode::VisualAgent => Self::VisualAgent,
+            CliLlmMode::AxpCuLocalVisual => Self::AxpCuLocalVisual,
+            CliLlmMode::DualSpeed => Self::DualSpeed,
             CliLlmMode::All => Self::All,
         }
     }

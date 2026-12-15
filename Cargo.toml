@@ -35,6 +35,7 @@ axp-proto = { path = "../axp-perf/crates/axp-proto" }
 axp-core = { path = "../axp-perf/crates/axp-core" }
 axp-transport = { path = "../axp-perf/crates/axp-transport" }
 axp-client = { path = "../axp-perf/crates/axp-client" }
+axp-cu-reactive = { path = "../axp-cu/crates/axp-cu-reactive" }
 
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
