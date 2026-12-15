@@ -1,0 +1,50 @@
+[package]
+name = "axp-bench"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Standalone benchmark harness for AXP vs MCP vs visual computer use (fluxbench + 60s Skydive-style reactive runner)"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[lib]
+bench = false
+
+[[bin]]
+name = "axp-bench"
+path = "src/bin/axp-bench.rs"
+bench = false
+
+[[bench]]
+name = "reactive"
+harness = false
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[dependencies]
+# Locked to the local AXP perf worktree (branch: perf/bench-optimizations)
+axp-proto = { path = "../axp-perf/crates/axp-proto" }
+axp-core = { path = "../axp-perf/crates/axp-core" }
+axp-transport = { path = "../axp-perf/crates/axp-transport" }
+axp-client = { path = "../axp-perf/crates/axp-client" }
+
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+base64 = "0.22"
+png = "0.17"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "net", "signal"] }
+
+[dev-dependencies]
+fluxbench = "0.2.1"

@@ -1,0 +1,24 @@
+# FluxBench configuration for local AXP benchmarks.
+# Run with: cargo bench -p axp-bench
+
+[runner]
+warmup_time = "1s"
+measurement_time = "3s"
+timeout = "60s"
+isolation = "process"
+bootstrap_iterations = 5000
+confidence_level = 0.95
+
+[allocator]
+track = true
+fail_on_allocation = false
+
+[output]
+format = "human"
+directory = "target/fluxbench"
+save_baseline = false
+
+[ci]
+regression_threshold = 25.0
+github_annotations = false
+fail_on_critical = true
