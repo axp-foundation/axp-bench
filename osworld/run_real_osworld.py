@@ -348,14 +348,17 @@ def run_axp_cu(
     axp_port = find_free_port()
     axp_base = f"http://127.0.0.1:{axp_port}"
 
+    axp_cmd = [
+        axp_bin,
+        "--vm-url",
+        f"http://127.0.0.1:{vm_port}",
+        "--listen",
+        f"127.0.0.1:{axp_port}",
+    ]
+    if mode == "axp-cu-hybrid":
+        axp_cmd.extend(["--plugin", "office"])
     proc = subprocess.Popen(
-        [
-            axp_bin,
-            "--vm-url",
-            f"http://127.0.0.1:{vm_port}",
-            "--listen",
-            f"127.0.0.1:{axp_port}",
-        ],
+        axp_cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -381,6 +384,8 @@ def run_axp_cu(
             "tool:resource_coherent_exec",
             "tool:office_inspect_sheet",
             "tool:office_edit_cells",
+            "tool:office_inspect_doc",
+            "tool:office_edit_doc",
         ]
     else:
         capabilities = ui_caps
@@ -476,14 +481,18 @@ def run_axp_cu(
                     "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), shell_exec(command), "
                     "resource_inspect_state(path), resource_coherent_exec(path, command), "
                     "office_inspect_sheet(path, sheet?), "
-                    "office_edit_cells(path, edits, sheet?)"
+                    "office_edit_cells(path, edits, sheet?), "
+                    "office_inspect_doc(path, start_block?, max_blocks?), "
+                    "office_edit_doc(path, edits, reopen?)"
                 )
                 tool_enum = (
                     '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"shell_exec"|'
-                    '"resource_inspect_state"|"resource_coherent_exec"|"office_inspect_sheet"|"office_edit_cells"|"done"'
+                    '"resource_inspect_state"|"resource_coherent_exec"|"office_inspect_sheet"|"office_edit_cells"|'
+                    '"office_inspect_doc"|"office_edit_doc"|"done"'
                 )
                 strategy = (
-                    "Strategy: prefer office_inspect_sheet + office_edit_cells for .xlsx spreadsheets. "
+                    "Strategy: prefer office_inspect_sheet + office_edit_cells for .xlsx spreadsheets "
+                    "and office_inspect_doc + office_edit_doc for .docx documents. "
                     "Use resource_inspect_state before mutating files open in desktop apps (such as LibreOffice). "
                     "NEVER run raw pkill/kill on open desktop apps (Chrome, LibreOffice, etc.); "
                     "use resource_coherent_exec(path, command) so the app is closed cleanly and relaunched with its original flags. "
@@ -550,7 +559,7 @@ def run_axp_cu(
                     timeout=25,
                 )
                 result_obj = job_res.get("result") if isinstance(job_res, dict) else job_res
-                budget = 6000 if tool in ("office_inspect_sheet", "resource_inspect_state") else 1600
+                budget = 6000 if tool in ("office_inspect_sheet", "office_inspect_doc", "resource_inspect_state") else 1600
                 obs_summary = json.dumps(result_obj)[:budget]
             except Exception as e:
                 obs_summary = f"error: {e}"[:1600]
