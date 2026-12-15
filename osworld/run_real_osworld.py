@@ -133,16 +133,39 @@ def call_gemini(
         },
     }
     raw_req = json.dumps(payload).encode("utf-8")
-    resp = requests.post(
-        url,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        data=raw_req,
-        timeout=90,
-    )
-    resp.raise_for_status()
+    resp: requests.Response | None = None
+    for attempt in range(1, 4):
+        try:
+            resp = requests.post(
+                url,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
+                },
+                data=raw_req,
+                timeout=90,
+            )
+            if resp.status_code in (429, 500, 502, 503, 504):
+                if attempt < 3:
+                    print(
+                        f"  [call_gemini] transient error (HTTP {resp.status_code}), retrying attempt {attempt}/3",
+                        flush=True,
+                    )
+                    time.sleep(2 * attempt)
+                    continue
+                resp.raise_for_status()
+            resp.raise_for_status()
+            break
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            if attempt < 3:
+                print(
+                    f"  [call_gemini] transient error ({exc}), retrying attempt {attempt}/3",
+                    flush=True,
+                )
+                time.sleep(2 * attempt)
+                continue
+            raise
+    assert resp is not None
     raw_resp = resp.content
     data = resp.json()
 
@@ -659,40 +682,53 @@ def main() -> int:
     else:
         modes = [args.mode]
 
+    def _flush_results() -> None:
+        if args.output:
+            tmp_path = f"{args.output}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump([asdict(r) for r in results], f, indent=2)
+            os.replace(tmp_path, args.output)
+
     try:
         for domain, task_path in tasks:
             with open(task_path, encoding="utf-8") as f:
                 task_cfg = json.load(f)
             for mode in modes:
-                if mode == "visual-cu":
-                    res = run_visual_cu(env, task_cfg, domain, args.model, api_key, args.max_steps)
-                else:
-                    res = run_axp_cu(
-                        env,
-                        task_cfg,
-                        domain,
-                        args.model,
-                        api_key,
-                        args.max_steps,
-                        args.axp_bin,
-                        mode=mode,
+                try:
+                    if mode == "visual-cu":
+                        res = run_visual_cu(env, task_cfg, domain, args.model, api_key, args.max_steps)
+                    else:
+                        res = run_axp_cu(
+                            env,
+                            task_cfg,
+                            domain,
+                            args.model,
+                            api_key,
+                            args.max_steps,
+                            args.axp_bin,
+                            mode=mode,
+                        )
+                    results.append(res)
+                    print(
+                        f"[{res.mode}] {res.domain}/{res.task_id}: score={res.score:.2f} "
+                        f"agent={res.agent_s:.2f}s wall={res.wall_s:.2f}s "
+                        f"(reset={res.reset_ms:.0f}ms obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms "
+                        f"exec={res.exec_ms:.0f}ms eval={res.eval_ms:.0f}ms other={res.other_ms:.0f}ms) "
+                        f"steps={res.steps} tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
                     )
-                results.append(res)
-                print(
-                    f"[{res.mode}] {res.domain}/{res.task_id}: score={res.score:.2f} "
-                    f"agent={res.agent_s:.2f}s wall={res.wall_s:.2f}s "
-                    f"(reset={res.reset_ms:.0f}ms obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms "
-                    f"exec={res.exec_ms:.0f}ms eval={res.eval_ms:.0f}ms other={res.other_ms:.0f}ms) "
-                    f"steps={res.steps} tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
-                )
+                except Exception as exc:
+                    print(
+                        f"[{mode}] {domain}/{task_cfg.get('id', task_path.stem)}: task failed ({exc})",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                finally:
+                    _flush_results()
     finally:
         env.close()
 
     print_summary(results)
-
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as f:
-            json.dump([asdict(r) for r in results], f, indent=2)
+    _flush_results()
 
     return 0
 
