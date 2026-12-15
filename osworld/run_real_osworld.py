@@ -385,6 +385,7 @@ def run_axp_cu(
     instruction = task_cfg.get("instruction", "")
 
     vm_port = getattr(env.provider, "server_port", 5000)
+    chromium_port = getattr(env.provider, "chromium_port", None) or getattr(env, "chromium_port", 9222)
     axp_port = find_free_port()
     axp_base = f"http://127.0.0.1:{axp_port}"
 
@@ -396,9 +397,12 @@ def run_axp_cu(
         f"127.0.0.1:{axp_port}",
     ]
     if mode == "axp-cu-hybrid":
-        axp_cmd.extend(["--plugin", "office"])
+        axp_cmd.extend(["--plugin", "office", "--plugin", "browser"])
+    axp_env = os.environ.copy()
+    axp_env["AXP_CU_CDP_URL"] = f"http://127.0.0.1:{chromium_port}"
     proc = subprocess.Popen(
         axp_cmd,
+        env=axp_env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -415,6 +419,7 @@ def run_axp_cu(
     a11y_unchanged_hits = 0
     screen_skipped_model_uploads = 0
     last_screen_etag: str | None = None
+    last_frame_seq: int | None = None
 
     ui_caps = [
         "tool:ui_click",
@@ -431,6 +436,14 @@ def run_axp_cu(
             "tool:office_edit_cells",
             "tool:office_inspect_doc",
             "tool:office_edit_doc",
+            "tool:browser_tabs",
+            "tool:browser_navigate",
+            "tool:browser_dom_snapshot",
+            "tool:browser_click",
+            "tool:browser_type",
+            "tool:browser_eval",
+            "tool:browser_screenshot",
+            "tool:browser_wait",
         ]
     else:
         capabilities = ui_caps
@@ -475,7 +488,7 @@ def run_axp_cu(
         )
 
         def capture_jpeg() -> tuple[bytes | None, bool]:
-            nonlocal screen_304_hits, last_screen_etag, axp_wire_bytes
+            nonlocal screen_304_hits, last_screen_etag, last_frame_seq, axp_wire_bytes
             try:
                 headers = {"If-None-Match": last_screen_etag} if last_screen_etag else {}
                 r = requests.get(
@@ -485,16 +498,21 @@ def run_axp_cu(
                     timeout=15,
                 )
                 axp_wire_bytes += len(r.content)
+                frame_seq_hdr = r.headers.get("X-Frame-Seq")
                 if r.status_code == 304:
                     screen_304_hits += 1
                     etag = r.headers.get("ETag")
                     if etag:
                         last_screen_etag = etag
+                    if frame_seq_hdr and frame_seq_hdr.isdigit():
+                        last_frame_seq = int(frame_seq_hdr)
                     return None, True
                 r.raise_for_status()
                 etag = r.headers.get("ETag")
                 if etag:
                     last_screen_etag = etag
+                if frame_seq_hdr and frame_seq_hdr.isdigit():
+                    last_frame_seq = int(frame_seq_hdr)
                 return r.content, False
             except Exception:
                 return None, False
@@ -578,16 +596,24 @@ def run_axp_cu(
                     "office_inspect_sheet(path, sheet?), "
                     "office_edit_cells(path, edits, sheet?), "
                     "office_inspect_doc(path, start_block?, max_blocks?), "
-                    "office_edit_doc(path, edits, reopen?)"
+                    "office_edit_doc(path, edits, reopen?), "
+                    "browser_tabs(), browser_navigate(url, tab_id?), "
+                    "browser_dom_snapshot(tab_id?, max_nodes?), browser_click(selector, tab_id?), "
+                    "browser_type(selector, text, press_enter?, tab_id?), browser_eval(expression, tab_id?), "
+                    "browser_screenshot(tab_id?), browser_wait(selector?, ms?, tab_id?)"
                 )
                 tool_enum = (
                     '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"shell_exec"|'
                     '"resource_inspect_state"|"resource_coherent_exec"|"office_inspect_sheet"|"office_edit_cells"|'
-                    '"office_inspect_doc"|"office_edit_doc"|"done"'
+                    '"office_inspect_doc"|"office_edit_doc"|'
+                    '"browser_tabs"|"browser_navigate"|"browser_dom_snapshot"|"browser_click"|'
+                    '"browser_type"|"browser_eval"|"browser_screenshot"|"browser_wait"|"done"'
                 )
                 strategy = (
                     "Strategy: prefer office_inspect_sheet + office_edit_cells for .xlsx spreadsheets "
                     "and office_inspect_doc + office_edit_doc for .docx documents. "
+                    "For Chrome/web tasks, prefer browser_* CDP tools (browser_tabs, browser_dom_snapshot, "
+                    "browser_click, browser_type, browser_navigate, browser_eval, browser_wait) instead of pixel clicking or killing Chrome. "
                     "Use resource_inspect_state before mutating files open in desktop apps (such as LibreOffice). "
                     "NEVER run raw pkill/kill on open desktop apps (Chrome, LibreOffice, etc.); "
                     "use resource_coherent_exec(command, path?, readiness_command?, verify_command?) so open apps are closed cleanly, "
@@ -649,6 +675,8 @@ def run_axp_cu(
                 print(f"  [{mode} step {step}] done", flush=True)
                 break
             args = act.get("args", {})
+            if tool in ("ui_click", "ui_scroll") and last_frame_seq is not None and isinstance(args, dict) and "frame_seq" not in args:
+                args = {**args, "frame_seq": last_frame_seq}
             exec_t0 = time.monotonic()
             try:
                 job_res = axp_rpc(
@@ -664,10 +692,19 @@ def run_axp_cu(
                     timeout=25,
                 )
                 result_obj = job_res.get("result") if isinstance(job_res, dict) else job_res
-                budget = 6000 if tool in ("office_inspect_sheet", "office_inspect_doc", "resource_inspect_state") else 1600
+                budget = 6000 if tool in (
+                    "office_inspect_sheet",
+                    "office_inspect_doc",
+                    "resource_inspect_state",
+                    "browser_dom_snapshot",
+                    "browser_tabs",
+                    "browser_eval",
+                ) else 1600
                 obs_summary = json.dumps(result_obj)[:budget]
             except Exception as e:
                 obs_summary = f"error: {e}"[:1600]
+            if "stale_target" in obs_summary:
+                need_jpeg = True
             if tool in ("ui_click", "ui_type", "ui_hotkey", "ui_scroll"):
                 time.sleep(0.5)
                 need_jpeg = True
