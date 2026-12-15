@@ -30,10 +30,10 @@ name = "throughput"
 harness = false
 
 [dependencies]
-axp-proto = "0.9"
-axp-core = "0.9"
-axp-transport = "0.9"
-axp-client = "0.9"
+axp-proto = "0.10"
+axp-core = "0.10"
+axp-transport = "0.10"
+axp-client = "0.10"
 axp-cu-core = { path = "../axp-cu/crates/axp-cu-core" }
 axp-cu-reactive = { path = "../axp-cu/crates/axp-cu-reactive", features = ["remote", "onnx"] }
 

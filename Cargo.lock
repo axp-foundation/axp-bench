@@ -225,9 +225,9 @@ dependencies = [
 
 [[package]]
 name = "axp-client"
-version = "0.9.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cc119338b0ab174aee23f6804fe8e0d27f5324c5587f8746230757d28d19ed6"
+checksum = "996206e005830da3c985048b10ad3625d91ad469c2478fa1c5295fb89854fe54"
 dependencies = [
  "axp-proto",
  "futures-util",
@@ -241,9 +241,9 @@ dependencies = [
 
 [[package]]
 name = "axp-codemode"
-version = "0.9.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2b66218735757c9363b94fea1da41d21233ec222605a672d6b1e9230354414d"
+checksum = "4639b43b72f947fcfeb786d90287c640b783d7c5092704ff0f242e66a2a887e0"
 dependencies = [
  "thiserror",
  "wasmtime",
@@ -251,9 +251,9 @@ dependencies = [
 
 [[package]]
 name = "axp-core"
-version = "0.9.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fce008418a552248586ff9111dd11fce700b40cf2fc22fcef2cb0ab00fd4aa5"
+checksum = "6a5fc52dd52d6b141b5253ccba4a3adadd39dc32e002be51024273fb28ce2e3d"
 dependencies = [
  "axp-codemode",
  "axp-proto",
@@ -265,6 +265,7 @@ dependencies = [
  "redb",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "vt100",
@@ -297,9 +298,9 @@ dependencies = [
 
 [[package]]
 name = "axp-proto"
-version = "0.9.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8beecc9405e7d677681a0a0f5e55adf71aaf266b2516ea4efc3545cf080b6bfa"
+checksum = "5821035e9b9525f7fb559f8025379c124b3108601980d659cf147fb07066c1ac"
 dependencies = [
  "serde",
  "serde_json",
@@ -307,9 +308,9 @@ dependencies = [
 
 [[package]]
 name = "axp-sandbox"
-version = "0.9.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "593f2d599e24f911416999c2cac4db91e7ddf8cc9fcfa7c1a57a2b13e0e7438a"
+checksum = "f7932d6e7148a267aa5bfde9ba2453ab8e9b789cc23d070c6a35328f0db1ee9f"
 dependencies = [
  "axp-proto",
  "crc32fast",
@@ -327,9 +328,9 @@ dependencies = [
 
 [[package]]
 name = "axp-transport"
-version = "0.9.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "388e785d2953fdc83d03f9f820d24289fe952bf03f0ed8dc525dbed713ab33ac"
+checksum = "9317522415cbc2ec8b43ffaf06d6a2520e234a04740dfeb6c47d85d22738d3f5"
 dependencies = [
  "async-stream",
  "axp-core",
