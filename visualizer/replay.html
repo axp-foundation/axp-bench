@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AXP Bench — 16×16 Reactive Replay</title>
+<style>
+  :root {
+    --bg: #000000;
+    --panel: #05080f;
+    --cell: #090d14;
+    --border: #1e293b;
+    --text: #f8fafc;
+    --muted: #64748b;
+    --blue: #2563eb;
+    --blue-glow: rgba(37, 99, 235, 0.55);
+    --hit: #22c55e;
+    --miss: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    padding: 16px 24px;
+    gap: 16px;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 12px;
+  }
+  .title-block h1 {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .meta {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  button, label.file-btn {
+    background: #0f172a;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  button:hover, label.file-btn:hover {
+    background: #1e293b;
+    border-color: #334155;
+  }
+  button.active {
+    background: var(--blue);
+    border-color: var(--blue);
+  }
+  input[type="file"] { display: none; }
+  .scrubber {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .scrubber input[type="range"] {
+    width: 160px;
+    accent-color: var(--blue);
+  }
+
+  .panels {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+    flex: 1;
+    align-items: start;
+  }
+  @media (max-width: 960px) {
+    .panels { grid-template-columns: 1fr; }
+  }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+  .panel-header {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .panel-title {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .mode-tag {
+    font-size: 11px;
+    color: var(--muted);
+    background: #0f172a;
+    border: 1px solid var(--border);
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+
+  .grid-wrap {
+    position: relative;
+    width: 100%;
+    max-width: 340px;
+    aspect-ratio: 1 / 1;
+    background: var(--border);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(16, 1fr);
+    grid-template-rows: repeat(16, 1fr);
+    width: 100%;
+    height: 100%;
+    gap: 1px;
+  }
+  .cell {
+    background: var(--cell);
+    transition: background-color 0.06s ease;
+  }
+  .cell.target {
+    background: var(--blue);
+    box-shadow: 0 0 12px var(--blue-glow);
+    z-index: 1;
+  }
+  .cursor {
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    pointer-events: none;
+    z-index: 10;
+    transform: translate(-2px, -2px);
+    transition: left 0.08s cubic-bezier(0.22, 1, 0.36, 1), top 0.08s cubic-bezier(0.22, 1, 0.36, 1);
+    opacity: 0;
+  }
+  .cursor.visible { opacity: 1; }
+  .ripple {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 9;
+    transform: translate(-50%, -50%) scale(0.3);
+    opacity: 0;
+  }
+  .ripple.animate {
+    animation: ripple-pop 0.35s ease-out forwards;
+  }
+  @keyframes ripple-pop {
+    0% { transform: translate(-50%, -50%) scale(0.3); opacity: 0.95; }
+    100% { transform: translate(-50%, -50%) scale(1.6); opacity: 0; }
+  }
+
+  .metrics-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .ring-wrap {
+    position: relative;
+    width: 64px;
+    height: 64px;
+    flex-shrink: 0;
+  }
+  .ring-wrap svg {
+    transform: rotate(-90deg);
+    width: 64px;
+    height: 64px;
+  }
+  .ring-label {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .stats-main {
+    display: flex;
+    gap: 18px;
+    flex: 1;
+    justify-content: flex-end;
+  }
+  .stat {
+    text-align: right;
+  }
+  .stat-val {
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+  }
+  .stat-lbl {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .badges {
+    width: 100%;
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+  .badge {
+    font-size: 11px;
+    color: #cbd5e1;
+    background: #0f172a;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-variant-numeric: tabular-nums;
+  }
+  .empty-state {
+    text-align: center;
+    color: var(--muted);
+    padding: 48px 16px;
+    font-size: 14px;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="title-block">
+      <h1>AXP Bench — 16×16 Reactive Comparison</h1>
+      <div class="meta" id="meta-line">Load a trace JSON or run with --html-out</div>
+    </div>
+    <div class="controls">
+      <button id="btn-play">Play</button>
+      <button id="btn-restart">Restart</button>
+      <button class="speed-btn active" data-speed="1">1×</button>
+      <button class="speed-btn" data-speed="2">2×</button>
+      <button class="speed-btn" data-speed="5">5×</button>
+      <div class="scrubber">
+        <input type="range" id="time-slider" min="0" max="60000" value="0" step="50" />
+        <span id="time-label">0.0s / 60.0s</span>
+      </div>
+      <label class="file-btn">
+        Load Trace JSON
+        <input type="file" id="file-input" accept=".json,application/json" />
+      </label>
+    </div>
+  </header>
+
+  <main class="panels" id="panels"></main>
+
+<script>
+window.__AXP_TRACE__ = null;
+
+(() => {
+  const panelsEl = document.getElementById("panels");
+  const metaEl = document.getElementById("meta-line");
+  const btnPlay = document.getElementById("btn-play");
+  const btnRestart = document.getElementById("btn-restart");
+  const slider = document.getElementById("time-slider");
+  const timeLabel = document.getElementById("time-label");
+  const fileInput = document.getElementById("file-input");
+  const speedBtns = Array.from(document.querySelectorAll(".speed-btn"));
+
+  let trace = null;
+  let durationMs = 60000;
+  let elapsedMs = 0;
+  let playing = false;
+  let speed = 1;
+  let lastFrameTs = null;
+  let panelViews = [];
+
+  function buildPanels(data) {
+    trace = data;
+    durationMs = Math.max(1000, (data.duration_secs || 60) * 1000);
+    slider.max = String(durationMs);
+    elapsedMs = 0;
+    playing = false;
+    btnPlay.textContent = "Play";
+    metaEl.textContent = `model: ${data.model} · duration: ${data.duration_secs}s · catalog_tools: ${data.catalog_tools}`;
+
+    panelsEl.innerHTML = "";
+    panelViews = (data.tracks || []).map((track) => {
+      const panel = document.createElement("section");
+      panel.className = "panel";
+
+      const header = document.createElement("div");
+      header.className = "panel-header";
+      header.innerHTML = `<span class="panel-title">${escapeHtml(track.label || track.mode)}</span><span class="mode-tag">${escapeHtml(track.mode)}</span>`;
+
+      const gridWrap = document.createElement("div");
+      gridWrap.className = "grid-wrap";
+
+      const grid = document.createElement("div");
+      grid.className = "grid";
+      const cells = [];
+      for (let i = 0; i < 256; i++) {
+        const c = document.createElement("div");
+        c.className = "cell";
+        grid.appendChild(c);
+        cells.push(c);
+      }
+
+      const cursor = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      cursor.setAttribute("viewBox", "0 0 24 24");
+      cursor.setAttribute("class", "cursor");
+      cursor.innerHTML = `<polygon points="3,2 20,11 11,13 8,21" fill="#0f172a" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>`;
+
+      const ripple = document.createElement("div");
+      ripple.className = "ripple";
+
+      gridWrap.appendChild(grid);
+      gridWrap.appendChild(ripple);
+      gridWrap.appendChild(cursor);
+
+      const metricsRow = document.createElement("div");
+      metricsRow.className = "metrics-row";
+      const circ = 2 * Math.PI * 26;
+      metricsRow.innerHTML = `
+        <div class="ring-wrap">
+          <svg viewBox="0 0 64 64">
+            <circle cx="32" cy="32" r="26" fill="none" stroke="#1e293b" stroke-width="5"></circle>
+            <circle class="ring-prog" cx="32" cy="32" r="26" fill="none" stroke="#2563eb" stroke-width="5" stroke-dasharray="${circ}" stroke-dashoffset="${circ}" stroke-linecap="round"></circle>
+          </svg>
+          <div class="ring-label">0s</div>
+        </div>
+        <div class="stats-main">
+          <div class="stat">
+            <div class="stat-val clicks-val">0.0</div>
+            <div class="stat-lbl">Clicks / min</div>
+          </div>
+          <div class="stat">
+            <div class="stat-val react-val">—</div>
+            <div class="stat-lbl">Avg. reaction ms</div>
+          </div>
+        </div>
+      `;
+
+      const badges = document.createElement("div");
+      badges.className = "badges";
+      badges.innerHTML = `
+        <span class="badge acc-badge">Acc: —</span>
+        <span class="badge tok-badge">Tok/act: —</span>
+      `;
+
+      panel.appendChild(header);
+      panel.appendChild(gridWrap);
+      panel.appendChild(metricsRow);
+      panel.appendChild(badges);
+      panelsEl.appendChild(panel);
+
+      return {
+        track,
+        events: track.events || [],
+        cells,
+        cursor,
+        ripple,
+        ringProg: metricsRow.querySelector(".ring-prog"),
+        ringLabel: metricsRow.querySelector(".ring-label"),
+        circ,
+        clicksVal: metricsRow.querySelector(".clicks-val"),
+        reactVal: metricsRow.querySelector(".react-val"),
+        accBadge: badges.querySelector(".acc-badge"),
+        tokBadge: badges.querySelector(".tok-badge"),
+        lastIdx: -1,
+        prevTargetIdx: -1,
+      };
+    });
+
+    renderAt(0);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[ch]));
+  }
+
+  function renderAt(tMs) {
+    slider.value = String(Math.round(tMs));
+    timeLabel.textContent = `${(tMs / 1000).toFixed(1)}s / ${(durationMs / 1000).toFixed(1)}s`;
+
+    const progress = Math.min(1, Math.max(0, tMs / durationMs));
+    const elapsedSecs = Math.floor(tMs / 1000);
+
+    for (const v of panelViews) {
+      v.ringProg.style.strokeDashoffset = String(v.circ * (1 - progress));
+      v.ringLabel.textContent = `${elapsedSecs}s`;
+
+      const evs = v.events;
+      let idx = -1;
+      for (let i = 0; i < evs.length; i++) {
+        if (evs[i].t_ms <= tMs) idx = i;
+        else break;
+      }
+
+      // Target square: next upcoming event's target, or last event's target if finished
+      const targetEv = idx + 1 < evs.length ? evs[idx + 1] : evs[idx];
+      const targetCellIdx = targetEv ? (targetEv.target_y * 16 + targetEv.target_x) : -1;
+      if (v.prevTargetIdx !== targetCellIdx) {
+        if (v.prevTargetIdx >= 0 && v.cells[v.prevTargetIdx]) {
+          v.cells[v.prevTargetIdx].classList.remove("target");
+        }
+        if (targetCellIdx >= 0 && v.cells[targetCellIdx]) {
+          v.cells[targetCellIdx].classList.add("target");
+        }
+        v.prevTargetIdx = targetCellIdx;
+      }
+
+      if (idx >= 0) {
+        const cur = evs[idx];
+        const leftPct = ((cur.click_x + 0.5) / 16) * 100;
+        const topPct = ((cur.click_y + 0.5) / 16) * 100;
+        v.cursor.style.left = `${leftPct}%`;
+        v.cursor.style.top = `${topPct}%`;
+        v.cursor.classList.add("visible");
+
+        if (idx !== v.lastIdx) {
+          v.ripple.style.left = `${leftPct}%`;
+          v.ripple.style.top = `${topPct}%`;
+          v.ripple.style.border = `2px solid ${cur.hit ? "var(--hit)" : "var(--miss)"}`;
+          v.ripple.classList.remove("animate");
+          void v.ripple.offsetWidth;
+          v.ripple.classList.add("animate");
+        }
+      } else {
+        v.cursor.classList.remove("visible");
+      }
+      v.lastIdx = idx;
+
+      const count = idx + 1;
+      if (count === 0) {
+        v.clicksVal.textContent = "0.0";
+        v.reactVal.textContent = "—";
+        v.accBadge.textContent = "Acc: —";
+        v.tokBadge.textContent = "Tok/act: —";
+      } else {
+        let hits = 0;
+        let reactSum = 0;
+        let tokSum = 0;
+        for (let i = 0; i <= idx; i++) {
+          if (evs[i].hit) hits++;
+          reactSum += evs[i].reaction_ms;
+          tokSum += evs[i].tokens;
+        }
+        const mins = Math.max(tMs / 60000, 1 / 600);
+        v.clicksVal.textContent = (hits / mins).toFixed(1);
+        v.reactVal.textContent = Math.round(reactSum / count).toString();
+        v.accBadge.textContent = `Acc: ${((hits / count) * 100).toFixed(0)}%`;
+        v.tokBadge.textContent = `Tok/act: ${Math.round(tokSum / count)}`;
+      }
+    }
+  }
+
+  function tick(ts) {
+    if (!playing) {
+      lastFrameTs = null;
+      return;
+    }
+    if (lastFrameTs !== null) {
+      elapsedMs += (ts - lastFrameTs) * speed;
+      if (elapsedMs >= durationMs) {
+        elapsedMs = durationMs;
+        playing = false;
+        btnPlay.textContent = "Play";
+      }
+      renderAt(elapsedMs);
+    }
+    lastFrameTs = ts;
+    if (playing) requestAnimationFrame(tick);
+  }
+
+  btnPlay.addEventListener("click", () => {
+    if (!trace) return;
+    if (elapsedMs >= durationMs) elapsedMs = 0;
+    playing = !playing;
+    btnPlay.textContent = playing ? "Pause" : "Play";
+    if (playing) requestAnimationFrame(tick);
+  });
+
+  btnRestart.addEventListener("click", () => {
+    if (!trace) return;
+    elapsedMs = 0;
+    playing = true;
+    btnPlay.textContent = "Pause";
+    renderAt(0);
+    requestAnimationFrame(tick);
+  });
+
+  speedBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      speed = Number(btn.dataset.speed) || 1;
+      speedBtns.forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+
+  slider.addEventListener("input", () => {
+    elapsedMs = Number(slider.value);
+    renderAt(elapsedMs);
+  });
+
+  fileInput.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        buildPanels(JSON.parse(String(reader.result)));
+      } catch (err) {
+        alert("Invalid trace JSON: " + err);
+      }
+    };
+    reader.readAsText(file);
+  });
+
+  if (window.__AXP_TRACE__) {
+    buildPanels(window.__AXP_TRACE__);
+  } else {
+    const params = new URLSearchParams(window.location.search);
+    const traceUrl = params.get("trace");
+    if (traceUrl) {
+      fetch(traceUrl)
+        .then((r) => r.json())
+        .then(buildPanels)
+        .catch(() => {
+          panelsEl.innerHTML = `<div class="empty-state">Failed to load ${escapeHtml(traceUrl)}. Use "Load Trace JSON" above.</div>`;
+        });
+    } else {
+      panelsEl.innerHTML = `<div class="empty-state">No trace loaded. Click "Load Trace JSON" above or generate with <code>--html-out</code>.</div>`;
+    }
+  }
+})();
+</script>
+</body>
+</html>
