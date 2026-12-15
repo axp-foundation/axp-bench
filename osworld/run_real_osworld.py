@@ -691,7 +691,17 @@ def run_axp_cu(
                     },
                     timeout=25,
                 )
-                result_obj = job_res.get("result") if isinstance(job_res, dict) else job_res
+                if isinstance(job_res, dict):
+                    if "result" in job_res and job_res["result"] is not None:
+                        result_obj = job_res["result"]
+                    elif "error" in job_res and job_res["error"] is not None:
+                        result_obj = {"error": job_res["error"]}
+                    elif job_res.get("status") == "failed":
+                        result_obj = {"error": job_res.get("message") or job_res}
+                    else:
+                        result_obj = job_res.get("result")
+                else:
+                    result_obj = job_res
                 budget = 6000 if tool in (
                     "office_inspect_sheet",
                     "office_inspect_doc",
