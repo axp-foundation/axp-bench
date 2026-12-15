@@ -161,10 +161,16 @@ def call_gemini(
                 text = part["text"]
                 break
 
+    if not text.strip():
+        print("  [call_gemini] empty response text", flush=True)
+        return {}, prompt_tok, out_tok, wire_bytes
+
     try:
         parsed = json.loads(text)
+        if not isinstance(parsed, dict):
+            parsed = {}
     except json.JSONDecodeError:
-        parsed = {"action": "wait"}
+        parsed = {}
     return parsed, prompt_tok, out_tok, wire_bytes
 
 
@@ -213,15 +219,18 @@ def run_visual_cu(
     obs_ms = 0.0
     llm_ms = 0.0
     exec_ms = 0.0
+    last_obs: str | None = None
 
     for step in range(1, max_steps + 1):
         steps = step
         obs_t0 = time.monotonic()
         png = obs.get("screenshot") if isinstance(obs, dict) else None
+        obs_note = f"Previous observation: {last_obs}\n" if last_obs else ""
         prompt = (
             f"You are controlling an Ubuntu 1920x1080 desktop.\n"
             f"Task: {instruction}\n"
             f"Step {step}/{max_steps}.\n"
+            f"{obs_note}"
             f'Return JSON: {{"action": "click"|"double_click"|"type"|"hotkey"|"scroll"|"wait"|"done", '
             f'"x": int, "y": int, "text": str, "keys": [str], "clicks": int}}'
         )
@@ -235,6 +244,18 @@ def run_visual_cu(
         prompt_toks += pt
         out_toks += ot
         wire_bytes += wb
+
+        if not isinstance(act, dict) or (not act.get("action") and act.get("done") is not True):
+            print(f"  [visual-cu step {step}] invalid JSON -> retrying", flush=True)
+            last_obs = (
+                'Invalid/empty JSON response. Return ONLY valid JSON: '
+                '{"action": "click"|"double_click"|"type"|"hotkey"|"scroll"|"wait"|"done", '
+                '"x": int, "y": int, "text": str, "keys": [str], "clicks": int}'
+            )
+            continue
+        last_obs = None
+        if act.get("done") is True and not act.get("action"):
+            act = {"action": "done"}
 
         exec_t0 = time.monotonic()
         code = action_to_pyautogui(act)
@@ -472,7 +493,16 @@ def run_axp_cu(
             out_toks += ot
             wire_bytes += wb
 
-            tool = str(act.get("tool", "done"))
+            if not isinstance(act, dict) or (not act.get("tool") and act.get("done") is not True):
+                print(f"  [{mode} step {step}] invalid JSON -> retrying", flush=True)
+                last_obs = (
+                    f"step {step}: Invalid/empty JSON response. Return ONLY valid JSON: "
+                    f'{{"tool": {tool_enum}, "args": {{...}}}}'
+                )
+                history.append(last_obs)
+                continue
+
+            tool = "done" if act.get("done") is True and not act.get("tool") else str(act.get("tool"))
             if tool == "done":
                 print(f"  [{mode} step {step}] done", flush=True)
                 break
@@ -588,6 +618,7 @@ def main() -> int:
             "axp-cu-structured",
             "axp-cu-hybrid",
             "axp-cu",
+            "matched",
             "all",
         ],
         default="all",
@@ -621,6 +652,8 @@ def main() -> int:
     results: list[TaskResult] = []
     if args.mode == "all":
         modes = ["visual-cu", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
+    elif args.mode == "matched":
+        modes = ["visual-cu", "axp-cu-hybrid"]
     elif args.mode == "axp-cu":
         modes = ["axp-cu-hybrid"]
     else:
