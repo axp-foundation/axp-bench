@@ -393,7 +393,12 @@ def render_reproducibility_section(
     retest_name: str | None,
     ablation_name: str | None,
     output_path: Path,
+    ablation_records: list[dict[str, Any]] | None = None,
 ) -> list[str]:
+    unique_ablation_tasks = sorted(
+        {(str(r["domain"]), str(r["task_id"])) for r in (ablation_records or [])}
+    )
+    max_ablation_rep = max((int(r.get("repeat", 1)) for r in (ablation_records or [])), default=1)
     lines: list[str] = []
     lines.append("## 3. Reproducibility Commands & Methodological Caveats")
     lines.append("")
@@ -413,12 +418,22 @@ def render_reproducibility_section(
         f"--output results/{retest_name or DEFAULT_RETEST}"
     )
     lines.append("")
-    lines.append("# 4-way controlled ablation on os/13584542")
-    lines.append(
-        "python3 osworld/run_real_osworld.py --mode all "
-        "--task-id os/13584542 --max-steps 10 "
-        f"--output results/{ablation_name or 'p1c-ablation-13584542.json'} --resume"
-    )
+    if len(unique_ablation_tasks) > 1:
+        lines.append(
+            f"# {len(unique_ablation_tasks)}-domain 4-way controlled ablation ({max_ablation_rep} repeats)"
+        )
+        lines.append(
+            f"python3 osworld/run_real_osworld.py --mode all --tasks {len(unique_ablation_tasks)} "
+            f"--repeats {max_ablation_rep} --max-steps 15 "
+            f"--output results/{ablation_name or 'v031-5domain-ablation-r2.json'} --resume"
+        )
+    else:
+        lines.append("# 4-way controlled ablation on os/13584542")
+        lines.append(
+            "python3 osworld/run_real_osworld.py --mode all "
+            "--task-id os/13584542 --max-steps 10 "
+            f"--output results/{ablation_name or 'p1c-ablation-13584542.json'} --resume"
+        )
     lines.append("")
     lines.append("# Regenerate this report")
     cmd = f"python3 osworld/generate_report.py --matched {matched_name}"
@@ -442,14 +457,23 @@ def render_reproducibility_section(
     )
     lines.append(
         "- **Live LLM & VM variance**: All runs execute against live Gemini API endpoints and live Ubuntu 22.04 "
-        "OSWorld VMs; latency and step counts vary across runs."
+        "OSWorld VMs; latency and step counts vary across runs (reported as `mean ± sample stdev` when `N > 1`)."
     )
-    lines.append(
-        "- **Controlled ablation scope**: The 4-way ablation on `os/13584542` isolates protocol and observation "
-        "overhead (`visual-cu`, `axp-cu-streaming`, `axp-cu-structured`, `axp-cu-hybrid`) on a single task "
-        "rather than measuring full-suite accuracy. `304 Hits` counts HTTP `304 Not Modified` responses from "
-        "AXP's `/media/screen.jpg` `If-None-Match` cache (`visual-cu` does not use this endpoint)."
-    )
+    if len(unique_ablation_tasks) > 1:
+        lines.append(
+            f"- **Controlled ablation scope**: The {len(unique_ablation_tasks)}-domain 4-way ablation "
+            f"({max_ablation_rep} repeats per task/mode) isolates protocol, media caching, structured a11y, and "
+            "hybrid semantic+plugin execution on identical upstream OSWorld 2.1 tasks and unmodified evaluators. "
+            "`AXP Wire` measures host-to-client traffic; `Model Payload` measures client-to-LLM payload bytes. "
+            "`304 Hits` counts HTTP `304 Not Modified` responses from AXP's `/media/screen.jpg` `If-None-Match` cache."
+        )
+    else:
+        lines.append(
+            "- **Controlled ablation scope**: The 4-way ablation on `os/13584542` isolates protocol and observation "
+            "overhead (`visual-cu`, `axp-cu-streaming`, `axp-cu-structured`, `axp-cu-hybrid`) on a single task "
+            "rather than measuring full-suite accuracy. `304 Hits` counts HTTP `304 Not Modified` responses from "
+            "AXP's `/media/screen.jpg` `If-None-Match` cache (`visual-cu` does not use this endpoint)."
+        )
     lines.append("")
     return lines
 
@@ -529,6 +553,7 @@ def main() -> int:
             retest_name=retest_path.name if retest_path else None,
             ablation_name=ablation_path.name if ablation_path else None,
             output_path=args.output,
+            ablation_records=ablation_records,
         )
     )
 
