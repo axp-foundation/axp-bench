@@ -69,6 +69,7 @@ class TaskResult:
     model_payload_bytes: int = 0
     a11y_unchanged_hits: int = 0
     screen_skipped_model_uploads: int = 0
+    repeat: int = 1
 
 
 def find_free_port() -> int:
@@ -265,6 +266,7 @@ def run_visual_cu(
     model: str,
     api_key: str,
     max_steps: int,
+    repeat: int = 1,
 ) -> TaskResult:
     t0 = time.monotonic()
     reset_t0 = time.monotonic()
@@ -352,6 +354,7 @@ def run_visual_cu(
         other_ms=round(other_ms, 2),
         axp_wire_bytes=axp_wire_bytes,
         model_payload_bytes=model_payload_bytes,
+        repeat=repeat,
     )
 
 
@@ -375,6 +378,7 @@ def run_axp_cu(
     max_steps: int,
     axp_bin: str,
     mode: str = "axp-cu-hybrid",
+    repeat: int = 1,
 ) -> TaskResult:
     if mode == "axp-cu":
         mode = "axp-cu-hybrid"
@@ -761,6 +765,7 @@ def run_axp_cu(
         model_payload_bytes=model_payload_bytes,
         a11y_unchanged_hits=a11y_unchanged_hits,
         screen_skipped_model_uploads=screen_skipped_model_uploads,
+        repeat=repeat,
     )
 
 
@@ -826,14 +831,17 @@ def main() -> int:
     parser.add_argument("--task-ids", nargs="*", default=None)
     parser.add_argument("--task-id", dest="task_id_filters", action="append", default=None)
     parser.add_argument("--max-steps", type=int, default=15)
+    parser.add_argument("--repeats", type=int, default=1, help="Number of repeats per (task, mode)")
     parser.add_argument("--axp-bin", default="/data/Projects/axp-cu/target/release/axp-cu-server")
     parser.add_argument("--output", default=None)
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Load completed results from --output and skip completed (mode, domain, task_id) runs",
+        help="Load completed results from --output and skip completed (mode, domain, task_id, repeat) runs",
     )
     args = parser.parse_args()
+    if args.repeats < 1:
+        parser.error("--repeats must be >= 1")
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
     if not api_key:
@@ -855,7 +863,7 @@ def main() -> int:
         modes = [args.mode]
 
     results: list[TaskResult] = []
-    completed: set[tuple[str, str, str]] = set()
+    completed: set[tuple[str, str, str, int]] = set()
     if args.resume and args.output and os.path.exists(args.output):
         with open(args.output, encoding="utf-8") as f:
             raw_text = f.read().strip()
@@ -879,6 +887,7 @@ def main() -> int:
                 if not mode_val or not domain_val or not task_id_val:
                     continue
                 wire_val = int(rec.get("axp_wire_bytes", rec.get("wire_bytes", 0)))
+                repeat_val = int(rec.get("repeat", 1))
                 tr = TaskResult(
                     mode=str(mode_val),
                     domain=str(domain_val),
@@ -901,9 +910,10 @@ def main() -> int:
                     model_payload_bytes=int(rec.get("model_payload_bytes", 0)),
                     a11y_unchanged_hits=int(rec.get("a11y_unchanged_hits", 0)),
                     screen_skipped_model_uploads=int(rec.get("screen_skipped_model_uploads", 0)),
+                    repeat=repeat_val,
                 )
                 results.append(tr)
-                completed.add((tr.mode, tr.domain, tr.task_id))
+                completed.add((tr.mode, tr.domain, tr.task_id, tr.repeat))
         print(f"[resume] loaded {len(results)} completed results from {args.output}", flush=True)
 
     loaded_tasks: list[tuple[str, Path, dict[str, Any]]] = []
@@ -919,7 +929,8 @@ def main() -> int:
             os.replace(tmp_path, args.output)
 
     has_pending = any(
-        (mode, domain, str(task_cfg.get("id", "unknown"))) not in completed
+        (mode, domain, str(task_cfg.get("id", "unknown")), repeat) not in completed
+        for repeat in range(1, args.repeats + 1)
         for domain, _task_path, task_cfg in loaded_tasks
         for mode in modes
     )
@@ -933,48 +944,63 @@ def main() -> int:
             headless=True,
         )
         try:
-            for domain, task_path, task_cfg in loaded_tasks:
-                task_id = str(task_cfg.get("id", "unknown"))
-                for mode in modes:
-                    if (mode, domain, task_id) in completed:
-                        print(f"[{mode}] {domain}/{task_id}: already completed, skipping", flush=True)
-                        continue
-                    try:
-                        if mode == "visual-cu":
-                            res = run_visual_cu(env, task_cfg, domain, args.model, api_key, args.max_steps)
-                        else:
-                            res = run_axp_cu(
-                                env,
-                                task_cfg,
-                                domain,
-                                args.model,
-                                api_key,
-                                args.max_steps,
-                                args.axp_bin,
-                                mode=mode,
+            for repeat in range(1, args.repeats + 1):
+                rep_prefix = f"[rep {repeat}/{args.repeats}] " if args.repeats > 1 else ""
+                for domain, task_path, task_cfg in loaded_tasks:
+                    task_id = str(task_cfg.get("id", "unknown"))
+                    for mode in modes:
+                        if (mode, domain, task_id, repeat) in completed:
+                            print(
+                                f"{rep_prefix}[{mode}] {domain}/{task_id}: already completed, skipping",
+                                flush=True,
                             )
-                        results.append(res)
-                        print(
-                            f"[{res.mode}] {res.domain}/{res.task_id}: score={res.score:.2f} "
-                            f"agent={res.agent_s:.2f}s wall={res.wall_s:.2f}s "
-                            f"(reset={res.reset_ms:.0f}ms obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms "
-                            f"exec={res.exec_ms:.0f}ms eval={res.eval_ms:.0f}ms other={res.other_ms:.0f}ms) "
-                            f"steps={res.steps} 304={res.screen_304_hits} skip_img={res.screen_skipped_model_uploads} "
-                            f"a11y_hit={res.a11y_unchanged_hits} tok={res.prompt_tokens + res.output_tokens} "
-                            f"axp_wire={res.axp_wire_bytes} model_payload={res.model_payload_bytes}"
-                        )
-                    except Exception as exc:
-                        print(
-                            f"[{mode}] {domain}/{task_cfg.get('id', task_path.stem)}: task failed ({exc})",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-                    finally:
-                        _flush_results()
+                            continue
+                        try:
+                            if mode == "visual-cu":
+                                res = run_visual_cu(
+                                    env,
+                                    task_cfg,
+                                    domain,
+                                    args.model,
+                                    api_key,
+                                    args.max_steps,
+                                    repeat=repeat,
+                                )
+                            else:
+                                res = run_axp_cu(
+                                    env,
+                                    task_cfg,
+                                    domain,
+                                    args.model,
+                                    api_key,
+                                    args.max_steps,
+                                    args.axp_bin,
+                                    mode=mode,
+                                    repeat=repeat,
+                                )
+                            results.append(res)
+                            completed.add((res.mode, res.domain, res.task_id, res.repeat))
+                            print(
+                                f"{rep_prefix}[{res.mode}] {res.domain}/{res.task_id}: score={res.score:.2f} "
+                                f"agent={res.agent_s:.2f}s wall={res.wall_s:.2f}s "
+                                f"(reset={res.reset_ms:.0f}ms obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms "
+                                f"exec={res.exec_ms:.0f}ms eval={res.eval_ms:.0f}ms other={res.other_ms:.0f}ms) "
+                                f"steps={res.steps} 304={res.screen_304_hits} skip_img={res.screen_skipped_model_uploads} "
+                                f"a11y_hit={res.a11y_unchanged_hits} tok={res.prompt_tokens + res.output_tokens} "
+                                f"axp_wire={res.axp_wire_bytes} model_payload={res.model_payload_bytes}"
+                            )
+                        except Exception as exc:
+                            print(
+                                f"{rep_prefix}[{mode}] {domain}/{task_cfg.get('id', task_path.stem)}: task failed ({exc})",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        finally:
+                            _flush_results()
         finally:
             env.close()
     else:
-        print("[resume] all requested (mode, domain, task_id) runs already completed", flush=True)
+        print("[resume] all requested (mode, domain, task_id, repeat) runs already completed", flush=True)
 
     print_summary(results)
     _flush_results()

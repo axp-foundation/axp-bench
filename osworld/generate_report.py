@@ -36,7 +36,7 @@ def load_records(path: Path) -> list[dict[str, Any]]:
     raw = json.loads(text)
     if not isinstance(raw, list):
         return []
-    out: list[dict[str, Any]] = []
+    deduped: dict[tuple[str, str, str, int], dict[str, Any]] = {}
     for rec in raw:
         if not isinstance(rec, dict) or rec.get("error"):
             continue
@@ -51,8 +51,21 @@ def load_records(path: Path) -> list[dict[str, Any]]:
             continue
         if not rec.get("mode") or not rec.get("domain") or not rec.get("task_id"):
             continue
-        out.append(rec)
-    return out
+        rec.setdefault("repeat", 1)
+        key = (str(rec["mode"]), str(rec["domain"]), str(rec["task_id"]), int(rec["repeat"]))
+        deduped[key] = rec
+    return list(deduped.values())
+
+
+def fmt_mean_std(vals: list[float], fmt: str = ".2f", suffix: str = "") -> str:
+    n = len(vals)
+    if n == 0:
+        return "—"
+    if n == 1:
+        return f"{vals[0]:{fmt}}{suffix}"
+    m = sum(vals) / n
+    s = math.sqrt(sum((x - m) ** 2 for x in vals) / (n - 1))
+    return f"{m:{fmt}} ± {s:{fmt}}{suffix}"
 
 
 def fmt_bytes(num_bytes: float) -> str:
@@ -109,20 +122,19 @@ def render_matched_section(
             seen_tasks.add(key)
             ordered_tasks.append(key)
 
-    by_key: dict[tuple[str, str, str], dict[str, Any]] = {
-        (str(r["mode"]), str(r["domain"]), str(r["task_id"])): r
-        for r in matched_records
-    }
+    by_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for r in matched_records:
+        by_key.setdefault((str(r["mode"]), str(r["domain"]), str(r["task_id"])), []).append(r)
 
     visual_rows = [
-        by_key[("visual-cu", dom, tid)]
+        r
         for dom, tid in ordered_tasks
-        if ("visual-cu", dom, tid) in by_key
+        for r in by_key.get(("visual-cu", dom, tid), [])
     ]
     hybrid_rows = [
-        by_key[("axp-cu-hybrid", dom, tid)]
+        r
         for dom, tid in ordered_tasks
-        if ("axp-cu-hybrid", dom, tid) in by_key
+        for r in by_key.get(("axp-cu-hybrid", dom, tid), [])
     ]
 
     # Build overlay if retest records exist
@@ -201,26 +213,41 @@ def render_matched_section(
         "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |"
     )
 
+    def _fmt_bytes_agg(recs: list[dict[str, Any]]) -> str:
+        vals = [float(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in recs]
+        if len(vals) == 1:
+            return fmt_bytes(vals[0])
+        m = sum(vals) / len(vals)
+        s = math.sqrt(sum((x - m) ** 2 for x in vals) / (len(vals) - 1))
+        return f"{fmt_bytes(m)} ± {fmt_bytes(s)}"
+
+    def _fmt_score_agg(recs: list[dict[str, Any]]) -> str:
+        scores = [float(r["score"]) for r in recs]
+        if len(scores) == 1:
+            return f"{scores[0]:.2f}"
+        passed = sum(1 for sc in scores if sc >= 1.0)
+        return f"{passed}/{len(scores)} ({fmt_mean_std(scores)})"
+
     for dom, tid in ordered_tasks:
-        v = by_key.get(("visual-cu", dom, tid))
-        h = by_key.get(("axp-cu-hybrid", dom, tid))
+        v_list = by_key.get(("visual-cu", dom, tid), [])
+        h_list = by_key.get(("axp-cu-hybrid", dom, tid), [])
         o = retest_map.get(("axp-cu-hybrid", dom, tid))
 
-        v_score = f"{float(v['score']):.2f}" if v else "N/A"
-        v_agent = f"{float(v.get('agent_s', 0.0)):.2f}" if v else "N/A"
-        v_bytes = fmt_bytes(float(v.get("axp_wire_bytes", v.get("wire_bytes", 0)))) if v else "N/A"
+        v_score = _fmt_score_agg(v_list) if v_list else "N/A"
+        v_agent = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in v_list]) if v_list else "N/A"
+        v_bytes = _fmt_bytes_agg(v_list) if v_list else "N/A"
 
-        if h and o:
-            h_score = f"{float(h['score']):.2f} -> {float(o['score']):.2f}[^1]"
-            h_agent = f"{float(h.get('agent_s', 0.0)):.2f} ({float(o.get('agent_s', 0.0)):.2f})"
+        if h_list and o:
+            h_score = f"{_fmt_score_agg(h_list)} -> {float(o['score']):.2f}[^1]"
+            h_agent = f"{fmt_mean_std([float(r.get('agent_s', 0.0)) for r in h_list])} ({float(o.get('agent_s', 0.0)):.2f})"
             h_bytes = (
-                f"{fmt_bytes(float(h.get('axp_wire_bytes', h.get('wire_bytes', 0))))} "
+                f"{_fmt_bytes_agg(h_list)} "
                 f"({fmt_bytes(float(o.get('axp_wire_bytes', o.get('wire_bytes', 0))))})"
             )
-        elif h:
-            h_score = f"{float(h['score']):.2f}"
-            h_agent = f"{float(h.get('agent_s', 0.0)):.2f}"
-            h_bytes = fmt_bytes(float(h.get("axp_wire_bytes", h.get("wire_bytes", 0))))
+        elif h_list:
+            h_score = _fmt_score_agg(h_list)
+            h_agent = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in h_list])
+            h_bytes = _fmt_bytes_agg(h_list)
         else:
             h_score = h_agent = h_bytes = "N/A"
 
@@ -237,7 +264,27 @@ def render_ablation_section(
     ablation_path: Path | None,
 ) -> list[str]:
     lines: list[str] = []
-    lines.append("## 2. 4-Way Controlled Ablation on `os/13584542`")
+    unique_tasks: list[tuple[str, str]] = []
+    seen_tasks: set[tuple[str, str]] = set()
+    max_rep = 1
+    for rec in ablation_records:
+        tkey = (str(rec["domain"]), str(rec["task_id"]))
+        if tkey not in seen_tasks:
+            seen_tasks.add(tkey)
+            unique_tasks.append(tkey)
+        rep = int(rec.get("repeat", 1))
+        if rep > max_rep:
+            max_rep = rep
+
+    num_tasks = len(unique_tasks)
+    total_runs = len(ablation_records)
+    if num_tasks == 1:
+        dom, tid = unique_tasks[0]
+        lines.append(f"## 2. 4-Way Controlled Ablation on `{dom}/{tid[:8]}` ({total_runs} runs)")
+    elif num_tasks > 1:
+        lines.append(f"## 2. {num_tasks}-Domain 4-Way Controlled Ablation ({total_runs} runs, {max_rep} repeats)")
+    else:
+        lines.append("## 2. 4-Way Controlled Ablation on `os/13584542`")
     lines.append("")
     if ablation_path is not None and ablation_path.exists():
         lines.append(f"Source: `{ablation_path.name}`")
@@ -245,11 +292,20 @@ def render_ablation_section(
         lines.append("Source: *(not yet recorded)*")
     lines.append("")
     lines.append(
-        "| Mode | Score | Agent (s) | Wall (s) | Obs (ms) | LLM (ms) | Exec (ms) | Steps | 304 Hits | Tokens | AXP Wire | Model Payload |"
+        "| Mode | Pass (k/N) | Avg Score | Agent (s) | Wall (s) | Obs (ms) | LLM (ms) | Exec (ms) | Steps | 304 Hits | Tokens | AXP Wire | Model Payload |"
     )
     lines.append(
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
     )
+
+    def _fmt_bytes_list(vals: list[float]) -> str:
+        if not vals:
+            return "—"
+        if len(vals) == 1:
+            return fmt_bytes(vals[0])
+        m = sum(vals) / len(vals)
+        s = math.sqrt(sum((x - m) ** 2 for x in vals) / (len(vals) - 1))
+        return f"{fmt_bytes(m)} ± {fmt_bytes(s)}"
 
     by_mode: dict[str, list[dict[str, Any]]] = {}
     for rec in ablation_records:
@@ -261,31 +317,74 @@ def render_ablation_section(
             lines.append(
                 f"| `{mode}` | N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | "
                 f"N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | "
-                f"N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | — |"
+                f"N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | N/A (not recorded) | — |"
             )
             continue
         n = len(rows)
-        score = sum(float(r["score"]) for r in rows) / n
-        agent_s = sum(float(r.get("agent_s", 0.0)) for r in rows) / n
-        wall_s = sum(float(r.get("wall_s", 0.0)) for r in rows) / n
-        obs_ms = sum(float(r.get("obs_ms", 0.0)) for r in rows) / n
-        llm_ms = sum(float(r.get("llm_ms", 0.0)) for r in rows) / n
-        exec_ms = sum(float(r.get("exec_ms", 0.0)) for r in rows) / n
-        steps = sum(int(r.get("steps", 0)) for r in rows) / n
-        hits_304 = sum(int(r.get("screen_304_hits", 0)) for r in rows) / n
-        toks = sum(
-            int(r.get("prompt_tokens", 0)) + int(r.get("output_tokens", 0))
-            for r in rows
-        ) / n
-        wbytes = sum(int(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in rows) / n
-        mp_vals = [int(r["model_payload_bytes"]) for r in rows if r.get("model_payload_bytes") is not None]
-        mp_str = fmt_bytes(sum(mp_vals) / len(mp_vals)) if mp_vals else "—"
+        scores = [float(r["score"]) for r in rows]
+        passed = sum(1 for sc in scores if sc >= 1.0)
+        pct = (100.0 * passed / n) if n else 0.0
+        pass_str = f"{passed}/{n} ({pct:.0f}%)"
+        agent_s = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in rows], ".2f")
+        wall_s = fmt_mean_std([float(r.get("wall_s", 0.0)) for r in rows], ".2f")
+        obs_ms = fmt_mean_std([float(r.get("obs_ms", 0.0)) for r in rows], ".0f")
+        llm_ms = fmt_mean_std([float(r.get("llm_ms", 0.0)) for r in rows], ".0f")
+        exec_ms = fmt_mean_std([float(r.get("exec_ms", 0.0)) for r in rows], ".0f")
+        steps = fmt_mean_std([float(r.get("steps", 0)) for r in rows], ".1f")
+        hits_304 = fmt_mean_std([float(r.get("screen_304_hits", 0)) for r in rows], ".1f")
+        toks = fmt_mean_std(
+            [float(int(r.get("prompt_tokens", 0)) + int(r.get("output_tokens", 0))) for r in rows],
+            ",.0f",
+        )
+        wbytes = _fmt_bytes_list([float(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in rows])
+        mp_vals = [float(r["model_payload_bytes"]) for r in rows if r.get("model_payload_bytes") is not None]
+        mp_str = _fmt_bytes_list(mp_vals)
         lines.append(
-            f"| `{mode}` | {score:.2f} | {agent_s:.2f} | {wall_s:.2f} | "
-            f"{obs_ms:.0f} | {llm_ms:.0f} | {exec_ms:.0f} | "
-            f"{steps:.1f} | {hits_304:.1f} | {toks:,.0f} | {fmt_bytes(wbytes)} | {mp_str} |"
+            f"| `{mode}` | {pass_str} | {fmt_mean_std(scores, '.2f')} | {agent_s} | {wall_s} | "
+            f"{obs_ms} | {llm_ms} | {exec_ms} | "
+            f"{steps} | {hits_304} | {toks} | {wbytes} | {mp_str} |"
         )
     lines.append("")
+
+    if num_tasks > 1 or max_rep > 1:
+        lines.append("### Per-Task Ablation Breakdown")
+        lines.append("")
+        lines.append(
+            "| Domain | Task | Mode | Pass (k/N) | Agent (s) | Obs (ms) | LLM (ms) | Exec (ms) | Steps | 304 Hits | AXP Wire | Model Payload |"
+        )
+        lines.append(
+            "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
+        )
+        by_task_mode: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for rec in ablation_records:
+            by_task_mode.setdefault(
+                (str(rec["domain"]), str(rec["task_id"]), str(rec["mode"])), []
+            ).append(rec)
+        for dom, tid in unique_tasks:
+            for mode in ABLATION_MODES:
+                rows = by_task_mode.get((dom, tid, mode))
+                if not rows:
+                    continue
+                n = len(rows)
+                scores = [float(r["score"]) for r in rows]
+                passed = sum(1 for sc in scores if sc >= 1.0)
+                pct = (100.0 * passed / n) if n else 0.0
+                pass_str = f"{passed}/{n} ({pct:.0f}%)"
+                agent_s = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in rows], ".2f")
+                obs_ms = fmt_mean_std([float(r.get("obs_ms", 0.0)) for r in rows], ".0f")
+                llm_ms = fmt_mean_std([float(r.get("llm_ms", 0.0)) for r in rows], ".0f")
+                exec_ms = fmt_mean_std([float(r.get("exec_ms", 0.0)) for r in rows], ".0f")
+                steps = fmt_mean_std([float(r.get("steps", 0)) for r in rows], ".1f")
+                hits_304 = fmt_mean_std([float(r.get("screen_304_hits", 0)) for r in rows], ".1f")
+                wbytes = _fmt_bytes_list([float(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in rows])
+                mp_vals = [float(r["model_payload_bytes"]) for r in rows if r.get("model_payload_bytes") is not None]
+                mp_str = _fmt_bytes_list(mp_vals)
+                lines.append(
+                    f"| `{dom}` | `{tid[:8]}` | `{mode}` | {pass_str} | {agent_s} | "
+                    f"{obs_ms} | {llm_ms} | {exec_ms} | {steps} | {hits_304} | {wbytes} | {mp_str} |"
+                )
+        lines.append("")
+
     return lines
 
 
