@@ -4,3 +4,4 @@ results/
 .agents/prep/
 **/*.rs.bk
 .DS_Store
+__pycache__/

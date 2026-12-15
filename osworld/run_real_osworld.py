@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import base64
 import glob
+import hashlib
 import json
 import os
 import socket
@@ -56,6 +57,9 @@ class TaskResult:
     prompt_tokens: int
     output_tokens: int
     wire_bytes: int
+    obs_ms: float
+    llm_ms: float
+    exec_ms: float
 
 
 def find_free_port() -> int:
@@ -102,16 +106,17 @@ def call_gemini(
     model: str,
     api_key: str,
     prompt: str,
-    png_bytes: bytes | None = None,
+    image_bytes: bytes | None = None,
+    image_mime: str = "image/png",
 ) -> tuple[dict[str, Any], int, int, int]:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     parts: list[dict[str, Any]] = [{"text": prompt}]
-    if png_bytes is not None:
+    if image_bytes is not None:
         parts.append(
             {
                 "inline_data": {
-                    "mime_type": "image/png",
-                    "data": base64.b64encode(png_bytes).decode("ascii"),
+                    "mime_type": image_mime,
+                    "data": base64.b64encode(image_bytes).decode("ascii"),
                 }
             }
         )
@@ -199,9 +204,13 @@ def run_visual_cu(
     out_toks = 0
     wire_bytes = 0
     steps = 0
+    obs_ms = 0.0
+    llm_ms = 0.0
+    exec_ms = 0.0
 
     for step in range(1, max_steps + 1):
         steps = step
+        obs_t0 = time.monotonic()
         png = obs.get("screenshot") if isinstance(obs, dict) else None
         prompt = (
             f"You are controlling an Ubuntu 1920x1080 desktop.\n"
@@ -210,13 +219,21 @@ def run_visual_cu(
             f'Return JSON: {{"action": "click"|"double_click"|"type"|"hotkey"|"scroll"|"wait"|"done", '
             f'"x": int, "y": int, "text": str, "keys": [str], "clicks": int}}'
         )
-        act, pt, ot, wb = call_gemini(model, api_key, prompt, png_bytes=png)
+        obs_ms += (time.monotonic() - obs_t0) * 1000.0
+
+        llm_t0 = time.monotonic()
+        act, pt, ot, wb = call_gemini(
+            model, api_key, prompt, image_bytes=png, image_mime="image/png"
+        )
+        llm_ms += (time.monotonic() - llm_t0) * 1000.0
         prompt_toks += pt
         out_toks += ot
         wire_bytes += wb
 
+        exec_t0 = time.monotonic()
         code = action_to_pyautogui(act)
         obs, _reward, done, _info = env.step(code, pause=1.0)
+        exec_ms += (time.monotonic() - exec_t0) * 1000.0
         if done or code == "DONE":
             break
 
@@ -231,6 +248,9 @@ def run_visual_cu(
         prompt_tokens=prompt_toks,
         output_tokens=out_toks,
         wire_bytes=wire_bytes,
+        obs_ms=round(obs_ms, 2),
+        llm_ms=round(llm_ms, 2),
+        exec_ms=round(exec_ms, 2),
     )
 
 
@@ -253,7 +273,10 @@ def run_axp_cu(
     api_key: str,
     max_steps: int,
     axp_bin: str,
+    mode: str = "axp-cu-hybrid",
 ) -> TaskResult:
+    if mode == "axp-cu":
+        mode = "axp-cu-hybrid"
     t0 = time.monotonic()
     env.reset(task_config=task_cfg)
     instruction = task_cfg.get("instruction", "")
@@ -278,6 +301,28 @@ def run_axp_cu(
     out_toks = 0
     wire_bytes = 0
     steps = 0
+    obs_ms = 0.0
+    llm_ms = 0.0
+    exec_ms = 0.0
+
+    ui_caps = [
+        "tool:ui_click",
+        "tool:ui_type",
+        "tool:ui_hotkey",
+        "tool:ui_scroll",
+    ]
+    if mode == "axp-cu-hybrid":
+        capabilities = ui_caps + [
+            "tool:shell_exec",
+            "tool:resource_inspect_state",
+            "tool:office_inspect_sheet",
+            "tool:office_edit_cells",
+        ]
+    else:
+        capabilities = ui_caps
+
+    use_a11y = mode in ("axp-cu-structured", "axp-cu-hybrid")
+    always_jpeg = mode in ("axp-cu-streaming", "axp-cu-structured")
 
     try:
         wait_for_port("127.0.0.1", axp_port, timeout_s=10.0)
@@ -302,14 +347,7 @@ def run_axp_cu(
             "session.open",
             {
                 "sandbox_tier": "dev-none",
-                "capabilities": [
-                    "tool:ui_click",
-                    "tool:ui_type",
-                    "tool:ui_hotkey",
-                    "tool:ui_scroll",
-                    "tool:shell_exec",
-                    "tool:screen_capture",
-                ],
+                "capabilities": capabilities,
                 "workspace": "/tmp",
             },
         )
@@ -321,68 +359,101 @@ def run_axp_cu(
             {"session_id": session_id, "cap_token": cap_token},
         )
 
-        def capture_via_axp() -> bytes | None:
+        def capture_jpeg() -> bytes | None:
             try:
-                jr = axp_rpc(
-                    "job.start",
-                    {
-                        "session_id": session_id,
-                        "cap_token": cap_token,
-                        "kind": "capability",
-                        "name": "screen_capture",
-                        "params": {},
-                        "wait_ms": 15000,
-                    },
-                    timeout=20,
-                )
-                ro = jr.get("result") if isinstance(jr, dict) else None
-                if isinstance(ro, dict) and "base64" in ro:
-                    return base64.b64decode(ro["base64"])
-            except Exception:
-                pass
-            return None
-
-        history: list[str] = []
-        # Hybrid CU: capture initial desktop frame via AXP on step 1 so the agent
-        # sees open GUI apps immediately, then skip screenshots during pure shell_exec steps.
-        pending_png: bytes | None = capture_via_axp()
-        for step in range(1, max_steps + 1):
-            steps = step
-            try:
-                a11y = axp_rpc(
-                    "state.read",
-                    {"session_id": session_id, "cap_token": cap_token, "uri": "desktop://a11y"},
+                r = requests.get(
+                    f"{axp_base}/media/screen.jpg",
+                    params={"q": 75, "max_w": 1280},
                     timeout=15,
                 )
-            except Exception as e:
-                a11y = {"error": str(e)}
+                r.raise_for_status()
+                return r.content
+            except Exception:
+                return None
+
+        history: list[str] = []
+        last_a11y_hash: str | None = None
+        need_jpeg = True
+        for step in range(1, max_steps + 1):
+            steps = step
+            obs_t0 = time.monotonic()
+            pending_jpeg = capture_jpeg() if (always_jpeg or need_jpeg) else None
+            need_jpeg = False
+
+            a11y_section = ""
+            if use_a11y:
+                try:
+                    a11y = axp_rpc(
+                        "state.read",
+                        {"session_id": session_id, "cap_token": cap_token, "uri": "desktop://a11y"},
+                        timeout=15,
+                    )
+                    a11y_json = json.dumps(a11y, sort_keys=True)
+                    a11y_hash = hashlib.sha256(a11y_json.encode("utf-8")).hexdigest()
+                    if last_a11y_hash is not None and a11y_hash == last_a11y_hash:
+                        a11y_text = "[AT-SPI unchanged]"
+                    else:
+                        last_a11y_hash = a11y_hash
+                        a11y_text = a11y_json
+                except Exception as e:
+                    a11y_text = json.dumps({"error": str(e)})
+                a11y_section = f"Desktop a11y state: {a11y_text}\n"
 
             hist_text = "\n".join(history[-8:]) if history else "(none yet)"
+            if mode == "axp-cu-hybrid":
+                tool_sigs = (
+                    "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
+                    "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), shell_exec(command), "
+                    "resource_inspect_state(path), office_inspect_sheet(path, sheet?), "
+                    "office_edit_cells(path, edits, sheet?)"
+                )
+                tool_enum = (
+                    '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"shell_exec"|'
+                    '"resource_inspect_state"|"office_inspect_sheet"|"office_edit_cells"|"done"'
+                )
+                strategy = (
+                    "Strategy: prefer office_inspect_sheet + office_edit_cells for .xlsx spreadsheets. "
+                    "Use resource_inspect_state before mutating files open in desktop apps (such as LibreOffice). "
+                    "Use shell_exec (bash/python3/gsettings/dconf/etc.) when it solves or verifies the task directly; "
+                    "if an app already has a file open and you modify it on disk, save/close or use GUI (ui_click/ui_hotkey) "
+                    "so the saved file reflects your changes. Verify the final state before returning tool=\"done\"."
+                )
+            else:
+                tool_sigs = (
+                    "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
+                    "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks)"
+                )
+                tool_enum = '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"done"'
+                strategy = 'Verify the final state before returning tool="done".'
+
             prompt = (
-                f"You are a hybrid Ubuntu 22.04 desktop agent controlling a live VM via AXP.\n"
+                f"You are an Ubuntu 22.04 desktop agent controlling a live VM via AXP ({mode}).\n"
                 f"Task: {instruction}\n"
                 f"Step {step}/{max_steps}.\n"
                 f"Tools (compact axp.index): {json.dumps(idx_json)}\n"
-                f"Tool signatures: ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
-                f"ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), shell_exec(command), screen_capture().\n"
-                f"Desktop a11y state: {json.dumps(a11y)}\n"
+                f"Tool signatures: {tool_sigs}.\n"
+                f"{a11y_section}"
                 f"Previous steps:\n{hist_text}\n"
-                f'Return JSON: {{"tool": "ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"shell_exec"|"screen_capture"|"done", "args": {{...}}}}.\n'
-                f"Strategy: use shell_exec (bash/python3/gsettings/dconf/openpyxl/etc.) when it solves or verifies the task directly; "
-                f"if an app like LibreOffice already has a file open and you modify it on disk, save/close or use GUI (ui_click/ui_hotkey) so the saved file reflects your changes. "
-                f"Verify the final state before returning tool=\"done\"."
+                f'Return JSON: {{"tool": {tool_enum}, "args": {{...}}}}.\n'
+                f"{strategy}"
             )
-            act, pt, ot, wb = call_gemini(model, api_key, prompt, png_bytes=pending_png)
-            pending_png = None
+            obs_ms += (time.monotonic() - obs_t0) * 1000.0
+
+            llm_t0 = time.monotonic()
+            act, pt, ot, wb = call_gemini(
+                model, api_key, prompt, image_bytes=pending_jpeg, image_mime="image/jpeg"
+            )
+            llm_ms += (time.monotonic() - llm_t0) * 1000.0
             prompt_toks += pt
             out_toks += ot
             wire_bytes += wb
 
             tool = str(act.get("tool", "done"))
             if tool == "done":
-                print(f"  [axp-cu step {step}] done", flush=True)
+                print(f"  [{mode} step {step}] done", flush=True)
                 break
             args = act.get("args", {})
+            exec_t0 = time.monotonic()
             try:
                 job_res = axp_rpc(
                     "job.start",
@@ -397,21 +468,17 @@ def run_axp_cu(
                     timeout=25,
                 )
                 result_obj = job_res.get("result") if isinstance(job_res, dict) else job_res
-                if tool == "screen_capture" and isinstance(result_obj, dict) and "base64" in result_obj:
-                    pending_png = base64.b64decode(result_obj["base64"])
-                    obs_summary = f"screenshot captured ({len(pending_png)} bytes)"
-                else:
-                    obs_summary = json.dumps(result_obj)[:1000]
+                obs_summary = json.dumps(result_obj)[:1000]
             except Exception as e:
                 obs_summary = f"error: {e}"
-            print(f"  [axp-cu step {step}] {tool}({json.dumps(args)[:120]}) -> {obs_summary[:140]}", flush=True)
-            history.append(f"step {step}: {tool}({json.dumps(args)[:200]}) -> {obs_summary}")
-            # Re-capture visual frame after GUI actions so the agent sees UI updates.
             if tool in ("ui_click", "ui_type", "ui_hotkey", "ui_scroll"):
                 time.sleep(0.5)
-                pending_png = capture_via_axp()
+                need_jpeg = True
             else:
                 time.sleep(0.15)
+            exec_ms += (time.monotonic() - exec_t0) * 1000.0
+            print(f"  [{mode} step {step}] {tool}({json.dumps(args)[:120]}) -> {obs_summary[:140]}", flush=True)
+            history.append(f"step {step}: {tool}({json.dumps(args)[:200]}) -> {obs_summary}")
     finally:
         proc.terminate()
         try:
@@ -421,7 +488,7 @@ def run_axp_cu(
 
     score = float(env.evaluate())
     return TaskResult(
-        mode="axp-cu",
+        mode=mode,
         domain=domain,
         task_id=str(task_cfg.get("id", "unknown")),
         score=score,
@@ -430,15 +497,24 @@ def run_axp_cu(
         prompt_tokens=prompt_toks,
         output_tokens=out_toks,
         wire_bytes=wire_bytes,
+        obs_ms=round(obs_ms, 2),
+        llm_ms=round(llm_ms, 2),
+        exec_ms=round(exec_ms, 2),
     )
 
 
 def print_summary(results: list[TaskResult]) -> None:
     print(
-        "\nMode | Avg Score | Pass (>=1.0) | Mean(s) | Steps/task | Tok/task | Bytes/task | vs Old CU (660s) | vs Skydive (120s)"
+        "\nMode              | Avg Score | Pass (>=1.0) | Mean(s) | Obs(ms) | LLM(ms) | Exec(ms) | Steps/task | Tok/task | Bytes/task | vs Old CU (660s) | vs Skydive (120s)"
     )
-    print("-" * 118)
-    for mode in ["visual-cu", "axp-cu"]:
+    print("-" * 150)
+    mode_order = ["visual-cu", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
+    seen = set(mode_order)
+    for r in results:
+        if r.mode not in seen:
+            mode_order.append(r.mode)
+            seen.add(r.mode)
+    for mode in mode_order:
         rows = [r for r in results if r.mode == mode]
         if not rows:
             continue
@@ -446,20 +522,35 @@ def print_summary(results: list[TaskResult]) -> None:
         avg_score = sum(r.score for r in rows) / n
         passed = sum(1 for r in rows if r.score >= 1.0)
         mean_s = sum(r.wall_s for r in rows) / n
+        mean_obs = sum(r.obs_ms for r in rows) / n
+        mean_llm = sum(r.llm_ms for r in rows) / n
+        mean_exec = sum(r.exec_ms for r in rows) / n
         steps = sum(r.steps for r in rows) / n
         toks = sum(r.prompt_tokens + r.output_tokens for r in rows) / n
         wbytes = sum(r.wire_bytes for r in rows) / n
         vs_old = 660.0 / max(mean_s, 0.01)
         vs_sky = 120.0 / max(mean_s, 0.01)
         print(
-            f"{mode:<9} | {avg_score:>9.3f} | {passed:>5}/{n:<6} | {mean_s:>7.2f} | "
+            f"{mode:<17} | {avg_score:>9.3f} | {passed:>5}/{n:<6} | {mean_s:>7.2f} | "
+            f"{mean_obs:>7.0f} | {mean_llm:>7.0f} | {mean_exec:>8.0f} | "
             f"{steps:>10.1f} | {toks:>8.0f} | {wbytes:>10.0f} | {vs_old:>14.2f}x | {vs_sky:>15.2f}x"
         )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Real OSWorld 2.1 benchmark runner")
-    parser.add_argument("--mode", choices=["visual-cu", "axp-cu", "all"], default="all")
+    parser.add_argument(
+        "--mode",
+        choices=[
+            "visual-cu",
+            "axp-cu-streaming",
+            "axp-cu-structured",
+            "axp-cu-hybrid",
+            "axp-cu",
+            "all",
+        ],
+        default="all",
+    )
     parser.add_argument("--model", default="gemini-4-hydrogen")
     parser.add_argument("--tasks", type=int, default=5)
     parser.add_argument("--task-ids", nargs="*", default=None)
@@ -487,7 +578,12 @@ def main() -> int:
     )
 
     results: list[TaskResult] = []
-    modes = ["visual-cu", "axp-cu"] if args.mode == "all" else [args.mode]
+    if args.mode == "all":
+        modes = ["visual-cu", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
+    elif args.mode == "axp-cu":
+        modes = ["axp-cu-hybrid"]
+    else:
+        modes = [args.mode]
 
     try:
         for domain, task_path in tasks:
@@ -498,13 +594,20 @@ def main() -> int:
                     res = run_visual_cu(env, task_cfg, domain, args.model, api_key, args.max_steps)
                 else:
                     res = run_axp_cu(
-                        env, task_cfg, domain, args.model, api_key, args.max_steps, args.axp_bin
+                        env,
+                        task_cfg,
+                        domain,
+                        args.model,
+                        api_key,
+                        args.max_steps,
+                        args.axp_bin,
+                        mode=mode,
                     )
                 results.append(res)
                 print(
                     f"[{res.mode}] {res.domain}/{res.task_id}: score={res.score:.2f} "
-                    f"wall={res.wall_s:.2f}s steps={res.steps} "
-                    f"tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
+                    f"wall={res.wall_s:.2f}s (obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms exec={res.exec_ms:.0f}ms) "
+                    f"steps={res.steps} tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
                 )
     finally:
         env.close()
