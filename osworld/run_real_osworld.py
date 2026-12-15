@@ -65,6 +65,7 @@ class TaskResult:
     exec_ms: float
     eval_ms: float
     other_ms: float
+    screen_304_hits: int = 0
 
 
 def find_free_port() -> int:
@@ -402,6 +403,8 @@ def run_axp_cu(
     obs_ms = 0.0
     llm_ms = 0.0
     exec_ms = 0.0
+    screen_304_hits = 0
+    last_screen_etag: str | None = None
 
     ui_caps = [
         "tool:ui_click",
@@ -460,17 +463,29 @@ def run_axp_cu(
             {"session_id": session_id, "cap_token": cap_token},
         )
 
-        def capture_jpeg() -> bytes | None:
+        def capture_jpeg() -> tuple[bytes | None, bool]:
+            nonlocal screen_304_hits, last_screen_etag
             try:
+                headers = {"If-None-Match": last_screen_etag} if last_screen_etag else {}
                 r = requests.get(
                     f"{axp_base}/media/screen.jpg",
                     params={"q": 75, "max_w": 1280},
+                    headers=headers,
                     timeout=15,
                 )
+                if r.status_code == 304:
+                    screen_304_hits += 1
+                    etag = r.headers.get("ETag")
+                    if etag:
+                        last_screen_etag = etag
+                    return None, True
                 r.raise_for_status()
-                return r.content
+                etag = r.headers.get("ETag")
+                if etag:
+                    last_screen_etag = etag
+                return r.content, False
             except Exception:
-                return None
+                return None, False
 
         history: list[str] = []
         last_obs: str | None = None
@@ -479,8 +494,9 @@ def run_axp_cu(
         for step in range(1, max_steps + 1):
             steps = step
             obs_t0 = time.monotonic()
-            pending_jpeg = capture_jpeg() if (always_jpeg or need_jpeg) else None
+            pending_jpeg, screen_unchanged = capture_jpeg() if (always_jpeg or need_jpeg) else (None, False)
             need_jpeg = False
+            screen_section = "[Screen unchanged since last step]\n" if screen_unchanged else ""
 
             a11y_section = ""
             if use_a11y:
@@ -553,6 +569,7 @@ def run_axp_cu(
                 f"Step {step}/{max_steps}.\n"
                 f"Tools (compact axp.index): {json.dumps(idx_json)}\n"
                 f"Tool signatures: {tool_sigs}.\n"
+                f"{screen_section}"
                 f"{a11y_section}"
                 f"Previous steps:\n{hist_text}\n"
                 f'Return JSON: {{"tool": {tool_enum}, "args": {{...}}}}.\n'
@@ -643,14 +660,15 @@ def run_axp_cu(
         exec_ms=round(exec_ms, 2),
         eval_ms=round(eval_ms, 2),
         other_ms=round(other_ms, 2),
+        screen_304_hits=screen_304_hits,
     )
 
 
 def print_summary(results: list[TaskResult]) -> None:
     print(
-        "\nMode              | Avg Score | Pass (>=1.0) | Agent(s) | Wall(s) | Reset(ms) | Obs(ms) | LLM(ms) | Exec(ms) | Eval(ms) | Other(ms) | Steps/task | Tok/task | Bytes/task | vs Old CU (660s) | vs Skydive (120s)"
+        "\nMode              | Avg Score | Pass (>=1.0) | Agent(s) | Wall(s) | Reset(ms) | Obs(ms) | LLM(ms) | Exec(ms) | Eval(ms) | Other(ms) | Steps/task | 304/task | Tok/task | Bytes/task | vs Old CU (660s) | vs Skydive (120s)"
     )
-    print("-" * 190)
+    print("-" * 201)
     mode_order = ["visual-cu", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
     seen = set(mode_order)
     for r in results:
@@ -673,6 +691,7 @@ def print_summary(results: list[TaskResult]) -> None:
         mean_eval = sum(r.eval_ms for r in rows) / n
         mean_other = sum(r.other_ms for r in rows) / n
         steps = sum(r.steps for r in rows) / n
+        hits_304 = sum(r.screen_304_hits for r in rows) / n
         toks = sum(r.prompt_tokens + r.output_tokens for r in rows) / n
         wbytes = sum(r.wire_bytes for r in rows) / n
         vs_old = 660.0 / max(mean_wall_s, 0.01)
@@ -680,7 +699,7 @@ def print_summary(results: list[TaskResult]) -> None:
         print(
             f"{mode:<17} | {avg_score:>9.3f} | {passed:>5}/{n:<6} | {mean_agent_s:>8.2f} | {mean_wall_s:>7.2f} | "
             f"{mean_reset:>9.0f} | {mean_obs:>7.0f} | {mean_llm:>7.0f} | {mean_exec:>8.0f} | {mean_eval:>8.0f} | {mean_other:>9.0f} | "
-            f"{steps:>10.1f} | {toks:>8.0f} | {wbytes:>10.0f} | {vs_old:>14.2f}x | {vs_sky:>15.2f}x"
+            f"{steps:>10.1f} | {hits_304:>8.1f} | {toks:>8.0f} | {wbytes:>10.0f} | {vs_old:>14.2f}x | {vs_sky:>15.2f}x"
         )
 
 
@@ -773,6 +792,7 @@ def main() -> int:
                     exec_ms=float(rec.get("exec_ms", 0.0)),
                     eval_ms=float(rec.get("eval_ms", 0.0)),
                     other_ms=float(rec.get("other_ms", 0.0)),
+                    screen_304_hits=int(rec.get("screen_304_hits", 0)),
                 )
                 results.append(tr)
                 completed.add((tr.mode, tr.domain, tr.task_id))
@@ -831,7 +851,7 @@ def main() -> int:
                             f"agent={res.agent_s:.2f}s wall={res.wall_s:.2f}s "
                             f"(reset={res.reset_ms:.0f}ms obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms "
                             f"exec={res.exec_ms:.0f}ms eval={res.eval_ms:.0f}ms other={res.other_ms:.0f}ms) "
-                            f"steps={res.steps} tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
+                            f"steps={res.steps} 304={res.screen_304_hits} tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
                         )
                     except Exception as exc:
                         print(
