@@ -8,6 +8,7 @@ import base64
 import glob
 import hashlib
 import json
+import math
 import os
 import socket
 import subprocess
@@ -377,6 +378,7 @@ def run_axp_cu(
         capabilities = ui_caps + [
             "tool:shell_exec",
             "tool:resource_inspect_state",
+            "tool:resource_coherent_exec",
             "tool:office_inspect_sheet",
             "tool:office_edit_cells",
         ]
@@ -472,16 +474,19 @@ def run_axp_cu(
                 tool_sigs = (
                     "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
                     "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), shell_exec(command), "
-                    "resource_inspect_state(path), office_inspect_sheet(path, sheet?), "
+                    "resource_inspect_state(path), resource_coherent_exec(path, command), "
+                    "office_inspect_sheet(path, sheet?), "
                     "office_edit_cells(path, edits, sheet?)"
                 )
                 tool_enum = (
                     '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"shell_exec"|'
-                    '"resource_inspect_state"|"office_inspect_sheet"|"office_edit_cells"|"done"'
+                    '"resource_inspect_state"|"resource_coherent_exec"|"office_inspect_sheet"|"office_edit_cells"|"done"'
                 )
                 strategy = (
                     "Strategy: prefer office_inspect_sheet + office_edit_cells for .xlsx spreadsheets. "
                     "Use resource_inspect_state before mutating files open in desktop apps (such as LibreOffice). "
+                    "NEVER run raw pkill/kill on open desktop apps (Chrome, LibreOffice, etc.); "
+                    "use resource_coherent_exec(path, command) so the app is closed cleanly and relaunched with its original flags. "
                     "Use shell_exec (bash/python3/gsettings/dconf/etc.) when it solves or verifies the task directly; "
                     "if an app already has a file open and you modify it on disk, save/close or use GUI (ui_click/ui_hotkey) "
                     "so the saved file reflects your changes. Verify the final state before returning tool=\"done\"."
@@ -652,6 +657,11 @@ def main() -> int:
     parser.add_argument("--max-steps", type=int, default=15)
     parser.add_argument("--axp-bin", default="/data/Projects/axp-cu/target/release/axp-cu-server")
     parser.add_argument("--output", default=None)
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Load completed results from --output and skip completed (mode, domain, task_id) runs",
+    )
     args = parser.parse_args()
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
@@ -664,15 +674,6 @@ def main() -> int:
         print("Error: no OSWorld tasks found", file=sys.stderr)
         return 1
 
-    env = DesktopEnv(
-        provider_name="docker",
-        os_type="Ubuntu",
-        action_space="pyautogui",
-        require_a11y_tree=True,
-        headless=True,
-    )
-
-    results: list[TaskResult] = []
     if args.mode == "all":
         modes = ["visual-cu", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
     elif args.mode == "matched":
@@ -682,6 +683,57 @@ def main() -> int:
     else:
         modes = [args.mode]
 
+    results: list[TaskResult] = []
+    completed: set[tuple[str, str, str]] = set()
+    if args.resume and args.output and os.path.exists(args.output):
+        with open(args.output, encoding="utf-8") as f:
+            raw_text = f.read().strip()
+        raw_records = json.loads(raw_text) if raw_text else []
+        if isinstance(raw_records, list):
+            for rec in raw_records:
+                if not isinstance(rec, dict) or rec.get("error"):
+                    continue
+                score_val = rec.get("score")
+                if score_val is None or isinstance(score_val, bool):
+                    continue
+                try:
+                    score_f = float(score_val)
+                except (TypeError, ValueError):
+                    continue
+                if math.isnan(score_f):
+                    continue
+                mode_val = rec.get("mode")
+                domain_val = rec.get("domain")
+                task_id_val = rec.get("task_id")
+                if not mode_val or not domain_val or not task_id_val:
+                    continue
+                tr = TaskResult(
+                    mode=str(mode_val),
+                    domain=str(domain_val),
+                    task_id=str(task_id_val),
+                    score=score_f,
+                    agent_s=float(rec.get("agent_s", 0.0)),
+                    wall_s=float(rec.get("wall_s", 0.0)),
+                    steps=int(rec.get("steps", 0)),
+                    prompt_tokens=int(rec.get("prompt_tokens", 0)),
+                    output_tokens=int(rec.get("output_tokens", 0)),
+                    wire_bytes=int(rec.get("wire_bytes", 0)),
+                    reset_ms=float(rec.get("reset_ms", 0.0)),
+                    obs_ms=float(rec.get("obs_ms", 0.0)),
+                    llm_ms=float(rec.get("llm_ms", 0.0)),
+                    exec_ms=float(rec.get("exec_ms", 0.0)),
+                    eval_ms=float(rec.get("eval_ms", 0.0)),
+                    other_ms=float(rec.get("other_ms", 0.0)),
+                )
+                results.append(tr)
+                completed.add((tr.mode, tr.domain, tr.task_id))
+        print(f"[resume] loaded {len(results)} completed results from {args.output}", flush=True)
+
+    loaded_tasks: list[tuple[str, Path, dict[str, Any]]] = []
+    for domain, task_path in tasks:
+        with open(task_path, encoding="utf-8") as f:
+            loaded_tasks.append((domain, task_path, json.load(f)))
+
     def _flush_results() -> None:
         if args.output:
             tmp_path = f"{args.output}.tmp"
@@ -689,43 +741,61 @@ def main() -> int:
                 json.dump([asdict(r) for r in results], f, indent=2)
             os.replace(tmp_path, args.output)
 
-    try:
-        for domain, task_path in tasks:
-            with open(task_path, encoding="utf-8") as f:
-                task_cfg = json.load(f)
-            for mode in modes:
-                try:
-                    if mode == "visual-cu":
-                        res = run_visual_cu(env, task_cfg, domain, args.model, api_key, args.max_steps)
-                    else:
-                        res = run_axp_cu(
-                            env,
-                            task_cfg,
-                            domain,
-                            args.model,
-                            api_key,
-                            args.max_steps,
-                            args.axp_bin,
-                            mode=mode,
+    has_pending = any(
+        (mode, domain, str(task_cfg.get("id", "unknown"))) not in completed
+        for domain, _task_path, task_cfg in loaded_tasks
+        for mode in modes
+    )
+
+    if has_pending:
+        env = DesktopEnv(
+            provider_name="docker",
+            os_type="Ubuntu",
+            action_space="pyautogui",
+            require_a11y_tree=True,
+            headless=True,
+        )
+        try:
+            for domain, task_path, task_cfg in loaded_tasks:
+                task_id = str(task_cfg.get("id", "unknown"))
+                for mode in modes:
+                    if (mode, domain, task_id) in completed:
+                        print(f"[{mode}] {domain}/{task_id}: already completed, skipping", flush=True)
+                        continue
+                    try:
+                        if mode == "visual-cu":
+                            res = run_visual_cu(env, task_cfg, domain, args.model, api_key, args.max_steps)
+                        else:
+                            res = run_axp_cu(
+                                env,
+                                task_cfg,
+                                domain,
+                                args.model,
+                                api_key,
+                                args.max_steps,
+                                args.axp_bin,
+                                mode=mode,
+                            )
+                        results.append(res)
+                        print(
+                            f"[{res.mode}] {res.domain}/{res.task_id}: score={res.score:.2f} "
+                            f"agent={res.agent_s:.2f}s wall={res.wall_s:.2f}s "
+                            f"(reset={res.reset_ms:.0f}ms obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms "
+                            f"exec={res.exec_ms:.0f}ms eval={res.eval_ms:.0f}ms other={res.other_ms:.0f}ms) "
+                            f"steps={res.steps} tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
                         )
-                    results.append(res)
-                    print(
-                        f"[{res.mode}] {res.domain}/{res.task_id}: score={res.score:.2f} "
-                        f"agent={res.agent_s:.2f}s wall={res.wall_s:.2f}s "
-                        f"(reset={res.reset_ms:.0f}ms obs={res.obs_ms:.0f}ms llm={res.llm_ms:.0f}ms "
-                        f"exec={res.exec_ms:.0f}ms eval={res.eval_ms:.0f}ms other={res.other_ms:.0f}ms) "
-                        f"steps={res.steps} tok={res.prompt_tokens + res.output_tokens} bytes={res.wire_bytes}"
-                    )
-                except Exception as exc:
-                    print(
-                        f"[{mode}] {domain}/{task_cfg.get('id', task_path.stem)}: task failed ({exc})",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                finally:
-                    _flush_results()
-    finally:
-        env.close()
+                    except Exception as exc:
+                        print(
+                            f"[{mode}] {domain}/{task_cfg.get('id', task_path.stem)}: task failed ({exc})",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                    finally:
+                        _flush_results()
+        finally:
+            env.close()
+    else:
+        print("[resume] all requested (mode, domain, task_id) runs already completed", flush=True)
 
     print_summary(results)
     _flush_results()
