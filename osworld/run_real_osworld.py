@@ -73,17 +73,49 @@ def find_free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def discover_tasks(num_tasks: int, task_ids: list[str] | None) -> list[tuple[str, Path]]:
-    if task_ids:
+def discover_tasks(
+    num_tasks: int,
+    task_ids: list[str] | None,
+    task_id_filters: list[str] | None = None,
+) -> list[tuple[str, Path]]:
+    examples_dir = OSWORLD_ROOT / "evaluation_examples" / "examples"
+
+    if task_id_filters:
         out: list[tuple[str, Path]] = []
+        seen: set[Path] = set()
+        for raw in task_id_filters:
+            if "/" in raw:
+                dom, id_part = raw.split("/", 1)
+                search_domains = [dom]
+            else:
+                id_part = raw
+                search_domains = DOMAINS
+            if id_part.endswith(".json"):
+                id_part = id_part[:-5]
+
+            matched: list[tuple[str, Path]] = []
+            for dom in search_domains:
+                for p in sorted(Path(f) for f in glob.glob(str(examples_dir / dom / "*.json"))):
+                    if p.stem == id_part or p.stem.startswith(id_part):
+                        matched.append((dom, p))
+
+            if not matched:
+                raise ValueError(f"Task filter {raw!r} matched 0 tasks")
+
+            for dom, p in matched:
+                if p not in seen:
+                    seen.add(p)
+                    out.append((dom, p))
+        return out
+
+    if task_ids:
+        out = []
         for raw in task_ids:
             p = Path(raw)
             if not p.is_absolute():
-                p = OSWORLD_ROOT / "evaluation_examples" / "examples" / raw
+                p = examples_dir / raw
             out.append((p.parent.name, p))
         return out
-
-    examples_dir = OSWORLD_ROOT / "evaluation_examples" / "examples"
     per_domain: dict[str, list[Path]] = {}
     for dom in DOMAINS:
         files = sorted(Path(p) for p in glob.glob(str(examples_dir / dom / "*.json")))
@@ -506,7 +538,14 @@ def run_axp_cu(
                     "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks)"
                 )
                 tool_enum = '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"done"'
-                strategy = 'Verify the final state before returning tool="done".'
+                if mode == "axp-cu-structured":
+                    strategy = (
+                        "Use the AT-SPI accessibility tree together with the JPEG screenshot to locate UI elements "
+                        "accurately, then act with ui_click, ui_type, ui_hotkey, or ui_scroll. "
+                        'Verify the final state before returning tool="done".'
+                    )
+                else:
+                    strategy = 'Verify the final state before returning tool="done".'
 
             prompt = (
                 f"You are an Ubuntu 22.04 desktop agent controlling a live VM via AXP ({mode}).\n"
@@ -663,6 +702,7 @@ def main() -> int:
     parser.add_argument("--model", default="gemini-4-hydrogen")
     parser.add_argument("--tasks", type=int, default=5)
     parser.add_argument("--task-ids", nargs="*", default=None)
+    parser.add_argument("--task-id", dest="task_id_filters", action="append", default=None)
     parser.add_argument("--max-steps", type=int, default=15)
     parser.add_argument("--axp-bin", default="/data/Projects/axp-cu/target/release/axp-cu-server")
     parser.add_argument("--output", default=None)
@@ -678,7 +718,7 @@ def main() -> int:
         print("Error: GEMINI_API_KEY or GOOGLE_API_KEY must be set", file=sys.stderr)
         return 1
 
-    tasks = discover_tasks(args.tasks, args.task_ids)
+    tasks = discover_tasks(args.tasks, args.task_ids, args.task_id_filters)
     if not tasks:
         print("Error: no OSWorld tasks found", file=sys.stderr)
         return 1
