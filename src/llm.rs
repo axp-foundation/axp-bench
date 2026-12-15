@@ -1,8 +1,14 @@
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use axp_cu_core::{PixelFormat, RawFrame};
+use axp_cu_reactive::{
+    GridGrounder, Grounder, GroundingIntent, OnnxGrounder, OnnxGrounderConfig,
+    OpenAiCompatGrounder, RemoteGrounderConfig,
+};
 use axp_proto::IndexRequest;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -53,6 +59,14 @@ impl LlmMode {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub enum GrounderChoice {
+    #[default]
+    Grid,
+    Remote(RemoteGrounderConfig),
+    Onnx(OnnxGrounderConfig),
+}
+
 #[derive(Debug, Clone)]
 pub struct LlmBenchConfig {
     pub mode: LlmMode,
@@ -66,6 +80,7 @@ pub struct LlmBenchConfig {
     pub json: bool,
     pub trace_out: Option<PathBuf>,
     pub html_out: Option<PathBuf>,
+    pub grounder: GrounderChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,7 +386,7 @@ impl GeminiClient {
     }
 }
 
-pub fn render_grid_png(target_x: u8, target_y: u8) -> Vec<u8> {
+fn render_grid_rgb(target_x: u8, target_y: u8) -> (Vec<u8>, u32, u32) {
     const IMG_SIZE: usize = 256;
     const CELL_PX: usize = 16;
     const BG: [u8; 3] = [18, 22, 28];
@@ -400,10 +415,15 @@ pub fn render_grid_png(target_x: u8, target_y: u8) -> Vec<u8> {
         }
     }
 
+    (rgb, IMG_SIZE as u32, IMG_SIZE as u32)
+}
+
+pub fn render_grid_png(target_x: u8, target_y: u8) -> Vec<u8> {
+    let (rgb, width, height) = render_grid_rgb(target_x, target_y);
     let mut out = Vec::new();
     {
         let mut cursor = Cursor::new(&mut out);
-        let mut encoder = png::Encoder::new(&mut cursor, IMG_SIZE as u32, IMG_SIZE as u32);
+        let mut encoder = png::Encoder::new(&mut cursor, width, height);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().expect("png header");
@@ -746,6 +766,12 @@ async fn run_axp_cu_local_visual(
         caps.push(Capability(format!("tool:tool_{i:03}")));
     }
 
+    let grounder: Arc<dyn Grounder> = match &cfg.grounder {
+        GrounderChoice::Grid => Arc::new(GridGrounder::default()),
+        GrounderChoice::Remote(rc) => Arc::new(OpenAiCompatGrounder::new(rc.clone())?),
+        GrounderChoice::Onnx(oc) => Arc::new(OnnxGrounder::new(oc.clone())?),
+    };
+
     let client = server.client.clone();
     let mut session = AxpReactiveSession::connect_with_caps(client, caps, true).await?;
 
@@ -768,19 +794,35 @@ async fn run_axp_cu_local_visual(
         let target = session
             .cur_target
             .unwrap_or_else(|| TargetView::from(engine.current_target()));
-        let png = render_grid_png(target.x, target.y);
+        let (rgb, width, height) = render_grid_rgb(target.x, target.y);
+        let frame_bytes_len = rgb.len() as u64;
+        let frame = RawFrame {
+            width,
+            height,
+            format: PixelFormat::Rgb8,
+            bytes: rgb,
+            display: None,
+        };
         let obs_ns = t_obs0.elapsed().as_nanos() as u64;
 
         let t_det0 = Instant::now();
-        let detected = axp_cu_reactive::detect_grid_target_from_bytes(
-            &png,
-            axp_cu_reactive::GridSpec::default(),
-        )?
-        .ok_or_else(|| std::io::Error::other("axp-cu-reactive did not detect a target square"))?;
+        let intent = GroundingIntent::new("green target square");
+        let Some(detected) = grounder.ground(&frame, &intent).await? else {
+            acc.misses += 1;
+            continue;
+        };
+        let cell_w = f64::from(width) / f64::from(GRID_SIZE);
+        let cell_h = f64::from(height) / f64::from(GRID_SIZE);
+        let col = (f64::from(detected.x) / cell_w)
+            .floor()
+            .clamp(0.0, f64::from(GRID_SIZE - 1)) as u8;
+        let row = (f64::from(detected.y) / cell_h)
+            .floor()
+            .clamp(0.0, f64::from(GRID_SIZE - 1)) as u8;
         let detect_ns = t_det0.elapsed().as_nanos() as u64;
 
         let t_exec0 = Instant::now();
-        let req_args = json!({ "x": detected.x, "y": detected.y });
+        let req_args = json!({ "x": col, "y": row });
         let rpc_req_bytes = serde_json::to_vec(&req_args)?.len() as u64;
         let job_resp = session
             .client
@@ -820,12 +862,12 @@ async fn run_axp_cu_local_visual(
                 })
                 .unwrap_or(0.0);
             let llm_res = LlmCallResult {
-                x: detected.x as u8,
-                y: detected.y as u8,
+                x: col,
+                y: row,
                 llm_ns: detect_ns,
                 prompt_tokens: 0,
                 output_tokens: 0,
-                req_bytes: png.len() as u64,
+                req_bytes: frame_bytes_len,
                 resp_bytes: 0,
             };
             acc.record(

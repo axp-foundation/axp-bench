@@ -5,9 +5,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use axp_bench::adapters::gui::serve_gui;
 use axp_bench::engine::SquareEngine;
-use axp_bench::llm::{LlmBenchConfig, LlmMode, print_llm_table, run_llm_bench};
+use axp_bench::llm::{GrounderChoice, LlmBenchConfig, LlmMode, print_llm_table, run_llm_bench};
 use axp_bench::osworld::{OsworldBenchConfig, OsworldMode, print_osworld_table, run_osworld_bench};
 use axp_bench::runner::{BenchMode, ReactiveConfig, run_reactive};
+use axp_cu_reactive::{OnnxGrounderConfig, OnnxOutputLayout, RemoteGrounderConfig};
 
 #[derive(Debug, Parser)]
 #[command(name = "axp-bench", about = "Local AXP 16x16 reactive benchmark suite")]
@@ -64,6 +65,24 @@ enum Commands {
         trace_out: Option<PathBuf>,
         #[arg(long)]
         html_out: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CliGrounderKind::Grid)]
+        grounder: CliGrounderKind,
+        #[arg(long)]
+        grounder_base_url: Option<String>,
+        #[arg(long)]
+        grounder_model: Option<String>,
+        #[arg(long)]
+        grounder_api_key_env: Option<String>,
+        #[arg(long)]
+        grounder_model_path: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CliOnnxLayout::Yolov8)]
+        grounder_onnx_layout: CliOnnxLayout,
+        #[arg(long, default_value_t = 640)]
+        grounder_input_width: u32,
+        #[arg(long, default_value_t = 640)]
+        grounder_input_height: u32,
+        #[arg(long, default_value_t = 0.25)]
+        grounder_confidence: f32,
     },
     /// Run OSWorld 2.1 semantic-control benchmark (axp-agent vs mcp-agent)
     Osworld {
@@ -109,6 +128,28 @@ impl From<CliMode> for BenchMode {
             CliMode::AxpTcpSse => Self::AxpTcpSse,
             CliMode::McpHttp => Self::McpHttp,
             CliMode::All => Self::All,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliGrounderKind {
+    Grid,
+    Remote,
+    Onnx,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliOnnxLayout {
+    Yolov8,
+    XyxyScore,
+}
+
+impl From<CliOnnxLayout> for OnnxOutputLayout {
+    fn from(layout: CliOnnxLayout) -> Self {
+        match layout {
+            CliOnnxLayout::Yolov8 => Self::YoloV8,
+            CliOnnxLayout::XyxyScore => Self::XyxyScore,
         }
     }
 }
@@ -191,7 +232,54 @@ async fn main() {
             json,
             trace_out,
             html_out,
+            grounder,
+            grounder_base_url,
+            grounder_model,
+            grounder_api_key_env,
+            grounder_model_path,
+            grounder_onnx_layout,
+            grounder_input_width,
+            grounder_input_height,
+            grounder_confidence,
         } => {
+            let grounder_choice = match grounder {
+                CliGrounderKind::Grid => GrounderChoice::Grid,
+                CliGrounderKind::Remote => {
+                    let Some(base_url) = grounder_base_url else {
+                        eprintln!(
+                            "Error: --grounder-base-url is required when --grounder remote is selected"
+                        );
+                        std::process::exit(2);
+                    };
+                    let g_model = grounder_model.unwrap_or_else(|| model.clone());
+                    let mut rc = match RemoteGrounderConfig::new(base_url, g_model) {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            eprintln!("Error: {e}");
+                            std::process::exit(2);
+                        }
+                    };
+                    if let Some(env_name) = grounder_api_key_env {
+                        rc.api_key = std::env::var(&env_name).ok();
+                    }
+                    GrounderChoice::Remote(rc)
+                }
+                CliGrounderKind::Onnx => {
+                    let Some(model_path) = grounder_model_path else {
+                        eprintln!(
+                            "Error: --grounder-model-path is required when --grounder onnx is selected"
+                        );
+                        std::process::exit(2);
+                    };
+                    GrounderChoice::Onnx(OnnxGrounderConfig {
+                        model_path,
+                        input_width: grounder_input_width,
+                        input_height: grounder_input_height,
+                        confidence_threshold: grounder_confidence,
+                        output_layout: grounder_onnx_layout.into(),
+                    })
+                }
+            };
             let cfg = LlmBenchConfig {
                 mode: mode.into(),
                 model,
@@ -204,6 +292,7 @@ async fn main() {
                 json,
                 trace_out,
                 html_out,
+                grounder: grounder_choice,
             };
             match run_llm_bench(&cfg).await {
                 Ok(reports) => {
