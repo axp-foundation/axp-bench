@@ -520,13 +520,13 @@ def main() -> int:
 
     retest_path: Path | None = None
     retest_records: list[dict[str, Any]] = []
-    if args.retest is not None:
+    if args.retest is not None and args.retest.strip().lower() not in ("", "none"):
         retest_path = resolve_path(args.retest, results_dir)
         if not retest_path.exists():
             print(f"Error: retest file not found: {retest_path}", file=sys.stderr)
             return 1
         retest_records = load_records(retest_path)
-    else:
+    elif args.retest is None:
         candidate = results_dir / DEFAULT_RETEST
         if candidate.exists():
             retest_path = candidate

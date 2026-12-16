@@ -1,32 +1,28 @@
 # OSWorld 2.1 Benchmark Report
 
-## 1. 10-Task Matched OSWorld 2.1 Summary
+## 1. 8-Task Matched OSWorld 2.1 Summary
 
-Source: `osworld-5domain-matched.json` + `p1a-docx-retest.json`
+Source: `v040-8domain-matched.json`
 
 | Mode | Pass Rate | Avg Score | Mean Agent (s) | Mean Wall (s) | Steps/Task | Tokens/Task | Wire Bytes/Task |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `visual-cu` | 4/10 (40%) | 0.400 | 139.82 | 159.75 | 9.2 | 18,819 | 7.76 MB |
-| `axp-cu-hybrid` (raw matched) | 8/10 (80%) | 0.800 | 64.28 | 85.46 | 7.3 | 15,410 | 200.1 KB |
-| `axp-cu-hybrid` (`v0.2.0` `.docx` overlay)[^1] | 9/10 (90%) | 0.900 | 88.29 | 108.17 | 7.3 | 17,350 | 200.9 KB |
+| `visual-cu` | 5/8 (62%) | 0.625 | 148.11 | 171.27 | 12.5 | 21,294 | 7.32 MB |
+| `axp-cu-hybrid` (raw matched) | 7/8 (88%) | 0.875 | 71.28 | 97.87 | 12.5 | 39,670 | 123.9 KB |
 
-- **Raw matched comparison (`visual-cu` vs `axp-cu-hybrid`)**: 2.18x faster mean agent time, 38.81x lower mean wire bytes.
-[^1]: Overlays 1 retested `.docx` task(s) from `p1a-docx-retest.json` (`libreoffice_writer/0a0faba3-5580-44df-965d-f562a99b291c`) onto the raw matched run.
+- **Raw matched comparison (`visual-cu` vs `axp-cu-hybrid`)**: 2.08x faster mean agent time, 59.10x lower mean wire bytes.
 
 ### Per-Task Breakdown
 
 | Domain | Task ID | `visual-cu` Score | `visual-cu` Agent (s) | `visual-cu` Bytes | `axp-cu-hybrid` Score | `axp-cu-hybrid` Agent (s) | `axp-cu-hybrid` Bytes |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `os` | `13584542` | 1.00 | 123.05 | 17.60 MB | 1.00 | 48.12 | 111.1 KB |
-| `libreoffice_calc` | `01b269ae` | 1.00 | 168.04 | 18.57 MB | 1.00 | 73.09 | 276.6 KB |
-| `libreoffice_writer` | `0810415c` | 0.00 | 125.47 | 4.59 MB | 1.00 | 81.39 | 237.3 KB |
-| `chrome` | `030eeff7` | 0.00 | 86.31 | 4.25 MB | 1.00 | 62.43 | 154.6 KB |
-| `vs_code` | `0512bb38` | 1.00 | 69.29 | 5.23 MB | 1.00 | 11.50 | 77.2 KB |
-| `os` | `23393935` | 1.00 | 34.71 | 8.10 MB | 1.00 | 18.40 | 102.8 KB |
-| `libreoffice_calc` | `0326d92d` | 0.00 | 246.41 | 8.18 MB | 0.00 | 136.46 | 352.4 KB |
-| `libreoffice_writer` | `0a0faba3` | 0.00 | 361.06 | 2.88 MB | 0.00 -> 1.00[^1] | 163.45 (403.56) | 306.7 KB (314.6 KB) |
-| `chrome` | `06fe7178` | 0.00 | 98.10 | 4.31 MB | 1.00 | 11.66 | 250.5 KB |
-| `vs_code` | `0ed39f63` | 0.00 | 85.72 | 3.93 MB | 1.00 | 36.28 | 131.6 KB |
+| `os` | `13584542` | 1.00 | 84.35 | 11.73 MB | 1.00 | 47.06 | 71.0 KB |
+| `libreoffice_calc` | `01b269ae` | 1.00 | 267.09 | 3.60 MB | 1.00 | 67.44 | 108.3 KB |
+| `libreoffice_writer` | `0810415c` | 0.00 | 193.99 | 4.34 MB | 1.00 | 99.08 | 127.0 KB |
+| `libreoffice_impress` | `04578141` | 0.00 | 163.32 | 6.72 MB | 1.00 | 97.22 | 323.9 KB |
+| `chrome` | `030eeff7` | 1.00 | 192.50 | 3.94 MB | 1.00 | 48.10 | 82.2 KB |
+| `vs_code` | `0512bb38` | 1.00 | 30.73 | 2.50 MB | 1.00 | 12.84 | 62.8 KB |
+| `vlc` | `215dfd39` | 1.00 | 144.53 | 21.57 MB | 1.00 | 92.15 | 73.3 KB |
+| `gimp` | `045bf3ff` | 0.00 | 108.37 | 4.19 MB | 0.00 | 106.39 | 142.9 KB |
 
 ## 2. 5-Domain 4-Way Controlled Ablation (40 runs, 2 repeats)
 
@@ -70,7 +66,7 @@ Source: `v031-5domain-ablation-r2.json`
 
 ```bash
 # 10-task matched OSWorld 2.1 run (visual-cu vs axp-cu-hybrid)
-python3 osworld/run_real_osworld.py --mode matched --tasks 10 --max-steps 10 --output results/osworld-5domain-matched.json --resume
+python3 osworld/run_real_osworld.py --mode matched --tasks 10 --max-steps 10 --output results/v040-8domain-matched.json --resume
 
 # v0.2.0 .docx retest on libreoffice_writer/0a0faba3
 python3 osworld/run_real_osworld.py --mode axp-cu-hybrid --task-id libreoffice_writer/0a0faba3 --max-steps 10 --output results/p1a-docx-retest.json
@@ -79,7 +75,7 @@ python3 osworld/run_real_osworld.py --mode axp-cu-hybrid --task-id libreoffice_w
 python3 osworld/run_real_osworld.py --mode all --tasks 5 --repeats 2 --max-steps 15 --output results/v031-5domain-ablation-r2.json --resume
 
 # Regenerate this report
-python3 osworld/generate_report.py --matched osworld-5domain-matched.json --retest p1a-docx-retest.json --ablation v031-5domain-ablation-r2.json --output /data/Projects/axp-bench/BENCHMARK_REPORT.md
+python3 osworld/generate_report.py --matched v040-8domain-matched.json --ablation v031-5domain-ablation-r2.json --output /data/Projects/axp-bench/BENCHMARK_REPORT.md
 ```
 
 ### Methodological Caveats
