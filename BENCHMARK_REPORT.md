@@ -1,6 +1,42 @@
 # OSWorld 2.1 Benchmark Report
 
-## 1. 8-Task Matched OSWorld 2.1 Summary
+## 1. 20-Task, 10-Domain Matched OSWorld 2.1 Summary (`axp-cu v0.9.0`)
+
+Source: `results/v090-20task-10domain.json` (`test_nogdrive.json`, 2 tasks × all 10 domains, 18/20 unseen, `--max-steps 15`, `gemini-4-hydrogen`, Podman + KVM, unmodified upstream evaluators)
+
+| Mode | Pass Rate | Avg Score | Mean Agent (s) | Mean Wall (s) | Exec (s) | Steps/Task | Scene Cache Hits | Total Tokens (Prompt / Out / Thoughts) | AXP Wire / Task | Model Payload / Task |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `visual-cu` (baseline) | 4/20 (20.0%) | 0.200 | 145.12 | 170.01 | 38.68 | 14.1 | 0.0 | 33,468 (18,533 / 5,834 / 9,101) | 8.38 MB | 11.19 MB |
+| `axp-cu-hybrid` (`v0.9.0`) | **13/20 (65.0%)** | **0.650** | **95.29** | **123.20** | **6.25** | **12.4** | **2.5** | 51,331 (40,048 / 4,802 / 6,481) | **235.4 KB** | **333.1 KB** |
+
+- **Headline deltas (`axp-cu-hybrid` v0.9.0 vs `visual-cu`):** **+45.0 pp** pass rate (**3.25×**), **1.52×** faster mean agent time, **6.19×** faster execution, **35.6×** less wire traffic (**-97.2%**), **33.6×** smaller model payload (**-97.0%**).
+
+### Per-Task Breakdown (All 10 Domains)
+
+| Domain | Task ID | `visual-cu` | `axp-cu-hybrid` (`v0.9.0`) | Wire Reduction |
+| :--- | :--- | :---: | :---: | :---: |
+| `os` | `94d95f96` | PASS · 103.6s · 18.61 MB | **PASS** · 113.1s · 66.9 KB | **278.4×** |
+| `os` | `bedcedc4` | FAIL · 102.1s · 17.05 MB | **PASS** · 11.4s · 57.0 KB | **299.0×** |
+| `libreoffice_calc` | `357ef137` | FAIL · 168.3s · 2.24 MB | FAIL · 132.5s · 152.1 KB | **14.8×** |
+| `libreoffice_calc` | `42e0a640` | FAIL · 137.7s · 2.69 MB | **PASS** · 156.2s · 189.5 KB | **14.2×** |
+| `libreoffice_writer` | `0810415c` | FAIL · 167.3s · 2.77 MB | **PASS** · 103.3s · 146.4 KB | **18.9×** |
+| `libreoffice_writer` | `0a0faba3` | FAIL · 378.8s · 3.07 MB | FAIL · 133.5s · 201.4 KB | **15.2×** |
+| `libreoffice_impress` | `5d901039` | FAIL · 343.8s · 9.32 MB | **PASS** · 103.6s · 248.2 KB | **37.5×** |
+| `libreoffice_impress` | `550ce7e7` | FAIL · 213.7s · 1.94 MB | FAIL · 130.1s · 217.0 KB | **9.0×** |
+| `chrome` | `bb5e4c0d` | FAIL · 99.3s · 3.47 MB | **PASS** · 84.7s · 171.8 KB | **20.2×** |
+| `chrome` | `7b6c7e24` | FAIL · 144.9s · 3.62 MB | FAIL · 146.3s · 204.5 KB | **17.7×** |
+| `vs_code` | `0ed39f63` | FAIL · 139.3s · 3.59 MB | **PASS** · 41.2s · 73.7 KB | **48.8×** |
+| `vs_code` | `53ad5833` | FAIL · 92.6s · 5.83 MB | **PASS** · 21.7s · 57.6 KB | **101.2×** |
+| `vlc` | `59f21cfb` | FAIL · 151.2s · 21.46 MB | **PASS** · 23.7s · 64.7 KB | **331.9×** |
+| `vlc` | `8ba5ae7a` | FAIL · 128.7s · 21.34 MB | **PASS** · 113.0s · 446.3 KB | **47.8×** |
+| `gimp` | `7a4deb26` | FAIL · 112.3s · 17.01 MB | FAIL · 154.9s · 414.3 KB | **41.1×** |
+| `gimp` | `554785e9` | FAIL · 111.0s · 16.10 MB | FAIL · 69.6s · 73.6 KB | **218.8×** |
+| `thunderbird` | `dfac9ee8` | FAIL · 97.9s · 4.90 MB | **PASS** · 147.3s · 994.0 KB | **4.9×** |
+| `thunderbird` | `15c3b339` | PASS · 106.7s · 5.05 MB | **PASS** · 120.9s · 696.4 KB | **7.3×** |
+| `multi_apps` | `2b9493d7` | PASS · 32.3s · 1.09 MB | FAIL · 52.3s · 59.9 KB | **18.3×** |
+| `multi_apps` | `2c9fc0de` | PASS · 70.9s · 2.60 MB | **PASS** · 46.4s · 62.7 KB | **41.5×** |
+
+## 2. 8-Task Matched OSWorld 2.1 Summary (`axp-cu v0.4.0`)
 
 Source: `v040-8domain-matched.json`
 
