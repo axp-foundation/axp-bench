@@ -89,8 +89,11 @@ def summarize_mode(rows: list[dict[str, Any]]) -> dict[str, float | int]:
     mean_agent_s = sum(float(r.get("agent_s", 0.0)) for r in rows) / n
     mean_wall_s = sum(float(r.get("wall_s", 0.0)) for r in rows) / n
     mean_steps = sum(int(r.get("steps", 0)) for r in rows) / n
+    mean_prompt_toks = sum(int(r.get("prompt_tokens", 0)) for r in rows) / n
+    mean_cached_toks = sum(int(r.get("cached_tokens", 0)) for r in rows) / n
+    mean_output_toks = sum(int(r.get("output_tokens", 0)) for r in rows) / n
     mean_toks = sum(
-        int(r.get("prompt_tokens", 0)) + int(r.get("output_tokens", 0))
+        int(r.get("tokens", 0)) or (int(r.get("prompt_tokens", 0)) + int(r.get("output_tokens", 0)))
         for r in rows
     ) / n
     mean_bytes = sum(int(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in rows) / n
@@ -102,6 +105,9 @@ def summarize_mode(rows: list[dict[str, Any]]) -> dict[str, float | int]:
         "wall_s": mean_wall_s,
         "steps": mean_steps,
         "tokens": mean_toks,
+        "prompt_tokens": mean_prompt_toks,
+        "cached_tokens": mean_cached_toks,
+        "output_tokens": mean_output_toks,
         "wire_bytes": mean_bytes,
     }
 
@@ -173,10 +179,13 @@ def render_matched_section(
         n = int(stats["n"])
         passed = int(stats["passed"])
         pct = (100.0 * passed / n) if n else 0.0
+        tok_str = f"{stats['tokens']:,.0f}"
+        if float(stats.get("cached_tokens", 0)) > 0 or float(stats.get("prompt_tokens", 0)) > 0:
+            tok_str += f" ({stats['prompt_tokens']:,.0f}p/{stats['cached_tokens']:,.0f}c/{stats['output_tokens']:,.0f}o)"
         return (
             f"| {label} | {passed}/{n} ({pct:.0f}%) | {stats['avg_score']:.3f} | "
             f"{stats['agent_s']:.2f} | {stats['wall_s']:.2f} | {stats['steps']:.1f} | "
-            f"{stats['tokens']:,.0f} | {fmt_bytes(float(stats['wire_bytes']))} |"
+            f"{tok_str} | {fmt_bytes(float(stats['wire_bytes']))} |"
         )
 
     if v_stats:
@@ -333,9 +342,17 @@ def render_ablation_section(
         steps = fmt_mean_std([float(r.get("steps", 0)) for r in rows], ".1f")
         hits_304 = fmt_mean_std([float(r.get("screen_304_hits", 0)) for r in rows], ".1f")
         toks = fmt_mean_std(
-            [float(int(r.get("prompt_tokens", 0)) + int(r.get("output_tokens", 0))) for r in rows],
+            [
+                float(int(r.get("tokens", 0)) or (int(r.get("prompt_tokens", 0)) + int(r.get("output_tokens", 0))))
+                for r in rows
+            ],
             ",.0f",
         )
+        if any(r.get("cached_tokens") is not None for r in rows):
+            p_mean = sum(int(r.get("prompt_tokens", 0)) for r in rows) / n
+            c_mean = sum(int(r.get("cached_tokens", 0)) for r in rows) / n
+            o_mean = sum(int(r.get("output_tokens", 0)) for r in rows) / n
+            toks += f" ({p_mean:,.0f}p/{c_mean:,.0f}c/{o_mean:,.0f}o)"
         wbytes = _fmt_bytes_list([float(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in rows])
         mp_vals = [float(r["model_payload_bytes"]) for r in rows if r.get("model_payload_bytes") is not None]
         mp_str = _fmt_bytes_list(mp_vals)

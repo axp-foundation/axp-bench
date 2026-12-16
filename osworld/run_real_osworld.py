@@ -69,6 +69,9 @@ class TaskResult:
     model_payload_bytes: int = 0
     a11y_unchanged_hits: int = 0
     screen_skipped_model_uploads: int = 0
+    cached_tokens: int = 0
+    thoughts_tokens: int = 0
+    tokens: int = 0
     repeat: int = 1
 
 
@@ -152,7 +155,8 @@ def call_gemini(
     image_mime: str = "image/png",
     extra_images: list[tuple[bytes, str]] | None = None,
     thinking_budget: int | None = None,
-) -> tuple[dict[str, Any], int, int, int]:
+    system_prompt: str | None = None,
+) -> tuple[dict[str, Any], int, int, int, int, int, int]:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     parts: list[dict[str, Any]] = [{"text": prompt}]
     if image_bytes is not None:
@@ -181,10 +185,12 @@ def call_gemini(
     }
     if thinking_budget is not None:
         gen_cfg["thinkingConfig"] = {"thinkingBudget": thinking_budget}
-    payload = {
+    payload: dict[str, Any] = {
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": gen_cfg,
     }
+    if system_prompt:
+        payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
     raw_req = json.dumps(payload).encode("utf-8")
     resp: requests.Response | None = None
     for attempt in range(1, 4):
@@ -223,7 +229,10 @@ def call_gemini(
 
     usage = data.get("usageMetadata", {})
     prompt_tok = int(usage.get("promptTokenCount", 0))
+    cached_tok = int(usage.get("cachedContentTokenCount", 0))
     out_tok = int(usage.get("candidatesTokenCount", 0))
+    thoughts_tok = int(usage.get("thoughtsTokenCount", 0))
+    total_tok = int(usage.get("totalTokenCount", 0))
     model_payload_bytes = len(raw_req)
 
     text = ""
@@ -238,7 +247,7 @@ def call_gemini(
 
     if not text.strip():
         print("  [call_gemini] empty response text", flush=True)
-        return {}, prompt_tok, out_tok, model_payload_bytes
+        return {}, prompt_tok, cached_tok, out_tok, thoughts_tok, total_tok, model_payload_bytes
 
     try:
         parsed = json.loads(text)
@@ -246,7 +255,7 @@ def call_gemini(
             parsed = {}
     except json.JSONDecodeError:
         parsed = {}
-    return parsed, prompt_tok, out_tok, model_payload_bytes
+    return parsed, prompt_tok, cached_tok, out_tok, thoughts_tok, total_tok, model_payload_bytes
 
 
 def action_to_pyautogui(act: dict[str, Any]) -> str:
@@ -289,7 +298,10 @@ def run_visual_cu(
     reset_ms = (time.monotonic() - reset_t0) * 1000.0
     instruction = task_cfg.get("instruction", "")
     prompt_toks = 0
+    cached_toks = 0
     out_toks = 0
+    thoughts_toks = 0
+    total_toks = 0
     axp_wire_bytes = 0
     model_payload_bytes = 0
     steps = 0
@@ -316,12 +328,15 @@ def run_visual_cu(
         obs_ms += (time.monotonic() - obs_t0) * 1000.0
 
         llm_t0 = time.monotonic()
-        act, pt, ot, mpb = call_gemini(
+        act, pt, ct, ot, tht, tt, mpb = call_gemini(
             model, api_key, prompt, image_bytes=png, image_mime="image/png"
         )
         llm_ms += (time.monotonic() - llm_t0) * 1000.0
         prompt_toks += pt
+        cached_toks += ct
         out_toks += ot
+        thoughts_toks += tht
+        total_toks += tt
         model_payload_bytes += mpb
 
         if not isinstance(act, dict) or (not act.get("action") and act.get("done") is not True):
@@ -369,6 +384,9 @@ def run_visual_cu(
         other_ms=round(other_ms, 2),
         axp_wire_bytes=axp_wire_bytes,
         model_payload_bytes=model_payload_bytes,
+        cached_tokens=cached_toks,
+        thoughts_tokens=thoughts_toks,
+        tokens=total_toks,
         repeat=repeat,
     )
 
@@ -429,7 +447,10 @@ def run_axp_cu(
     )
 
     prompt_toks = 0
+    cached_toks = 0
     out_toks = 0
+    thoughts_toks = 0
+    total_toks = 0
     axp_wire_bytes = 0
     model_payload_bytes = 0
     steps = 0
@@ -564,6 +585,89 @@ def run_axp_cu(
                 return text[:limit] + "...[truncated]"
             return text
 
+        if mode == "axp-cu-visual-sota":
+            tool_sigs = (
+                'screen_crop(x, y, w, h, coord_space="image", grid=true), '
+                'ui_click(x, y, button?, double?, hover_ms?, coord_space="image", frame_seq?, stale_mode="structural", verify_visual=true, echo_crop=false), '
+                'ui_mouse_drag(from_x, from_y, to_x, to_y, button?, duration_ms?, steps?, coord_space="image", verify_visual=true), '
+                'ui_scroll(x, y, clicks, coord_space="image", frame_seq?, stale_mode="structural", verify_visual=true), '
+                'ui_type(text, press_enter?, mode="auto", verify_visual=true), '
+                'ui_hotkey(keys: [str], verify_visual=true), '
+                'ui_key_press(key, hold_ms?, verify_visual=true)'
+            )
+            tool_enum = (
+                '"screen_crop"|"ui_click"|"ui_mouse_drag"|"ui_scroll"|'
+                '"ui_type"|"ui_hotkey"|"ui_key_press"|"done"'
+            )
+            strategy = (
+                "Pure-visual mode: all coordinates use coord_space=\"image\" matching the attached JPEG dimensions. "
+                "Use screen_crop(x, y, w, h) to inspect small buttons, icons, menus, or text with a 28px coordinate ruler gutter. "
+                "Check visual_diff (changed_anywhere, changed_ratio, changed_near_target) after each action; "
+                "if a click or scroll missed (changed_anywhere=false or changed_near_target=false), call screen_crop to zoom in and self-correct. "
+                'Verify the final visual state before returning tool="done".'
+            )
+        elif mode == "axp-cu-hybrid":
+            tool_sigs = (
+                "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
+                "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), shell_exec(command), "
+                "resource_inspect_state(path), "
+                "resource_coherent_exec(command, path?, readiness_command?, verify_command?), "
+                "office_inspect_sheet(path, sheet?), "
+                "office_edit_cells(path, edits, sheet?), "
+                "office_inspect_doc(path, start_block?, max_blocks?), "
+                "office_edit_doc(path, edits, reopen?), "
+                "office_inspect_slides(path, slide?), "
+                "office_edit_slides(path, edits, reopen?), "
+                "browser_tabs(), browser_navigate(url, tab_id?), "
+                "browser_dom_snapshot(tab_id?, max_nodes?), browser_click(selector, tab_id?), "
+                "browser_type(selector, text, press_enter?, tab_id?), browser_eval(expression, tab_id?), "
+                "browser_screenshot(tab_id?), browser_wait(selector?, ms?, tab_id?)"
+            )
+            tool_enum = (
+                '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"shell_exec"|'
+                '"resource_inspect_state"|"resource_coherent_exec"|"office_inspect_sheet"|"office_edit_cells"|'
+                '"office_inspect_doc"|"office_edit_doc"|"office_inspect_slides"|"office_edit_slides"|'
+                '"browser_tabs"|"browser_navigate"|"browser_dom_snapshot"|"browser_click"|'
+                '"browser_type"|"browser_eval"|"browser_screenshot"|"browser_wait"|"done"'
+            )
+            strategy = (
+                "Strategy: prefer office_inspect_sheet + office_edit_cells for .xlsx spreadsheets, "
+                "office_inspect_doc + office_edit_doc for .docx documents, "
+                "and office_inspect_slides + office_edit_slides for .pptx presentations. "
+                "For Chrome/web tasks, prefer browser_* CDP tools (browser_tabs, browser_dom_snapshot, "
+                "browser_click, browser_type, browser_navigate, browser_eval, browser_wait) instead of pixel clicking or killing Chrome. "
+                "Use resource_inspect_state before mutating files open in desktop apps (such as LibreOffice). "
+                "NEVER run raw pkill/kill on open desktop apps (Chrome, LibreOffice, etc.); "
+                "use resource_coherent_exec(command, path?, readiness_command?, verify_command?) so open apps are closed cleanly, "
+                "relaunched with original flags, awaited with readiness_command, and confirmed with verify_command "
+                "(e.g., to confirm config/service changes took effect, not just written to disk). "
+                "Use shell_exec (bash/python3/gsettings/dconf/etc.) when it solves or verifies the task directly; "
+                "if an app already has a file open and you modify it on disk, save/close or use GUI (ui_click/ui_hotkey) "
+                "so the saved file reflects your changes. Verify the final state before returning tool=\"done\"."
+            )
+        else:
+            tool_sigs = (
+                "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
+                "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks)"
+            )
+            tool_enum = '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"done"'
+            if mode == "axp-cu-structured":
+                strategy = (
+                    "Use the AT-SPI accessibility tree together with the JPEG screenshot to locate UI elements "
+                    "accurately, then act with ui_click, ui_type, ui_hotkey, or ui_scroll. "
+                    'Verify the final state before returning tool="done".'
+                )
+            else:
+                strategy = 'Verify the final state before returning tool="done".'
+
+        system_prompt = (
+            f"You are an Ubuntu 22.04 desktop agent controlling a live VM via AXP ({mode}).\n"
+            f"Tools (compact axp.index): {json.dumps(idx_json)}\n"
+            f"Tool signatures: {tool_sigs}.\n"
+            f'Return JSON: {{"tool": {tool_enum}, "args": {{...}}}}.\n'
+            f"{strategy}"
+        )
+
         history: list[str] = []
         last_obs: str | None = None
         last_visual_diff: dict[str, Any] | None = None
@@ -611,9 +715,9 @@ def run_axp_cu(
             a11y_section = ""
             if use_a11y:
                 delta_uri = (
-                    "desktop://a11y/delta"
+                    "desktop://a11y/compact?format=lines"
                     if a11y_seq is None
-                    else f"desktop://a11y/delta?since={a11y_seq}"
+                    else f"desktop://a11y/delta?since={a11y_seq}&format=lines"
                 )
                 try:
                     delta_resp = axp_rpc(
@@ -623,22 +727,24 @@ def run_axp_cu(
                     )
                     if isinstance(delta_resp, str):
                         delta_resp = json.loads(delta_resp)
-                    if isinstance(delta_resp, dict) and "seq" in delta_resp:
-                        a11y_seq = delta_resp["seq"]
-                        if delta_resp.get("unchanged") is True:
-                            a11y_unchanged_hits += 1
-                            a11y_text = "[a11y unchanged]"
-                        elif delta_resp.get("full_reset") or delta_resp.get("snapshot") is not None:
-                            a11y_text = _compact_a11y(delta_resp.get("snapshot", delta_resp))
+                    entry = delta_resp.get("value", delta_resp) if isinstance(delta_resp, dict) else delta_resp
+                    if isinstance(entry, dict) and entry.get("unchanged") is True:
+                        a11y_unchanged_hits += 1
+                        if "seq" in entry:
+                            a11y_seq = entry["seq"]
+                        a11y_section = "a11y: unchanged\n"
+                    elif isinstance(entry, dict):
+                        if "seq" in entry:
+                            a11y_seq = entry["seq"]
+                        raw_text = entry.get("text")
+                        if isinstance(raw_text, str):
+                            a11y_text = raw_text[:4000] + ("...[truncated]" if len(raw_text) > 4000 else "")
                         else:
-                            delta_only = {
-                                k: delta_resp[k]
-                                for k in ("added", "changed", "removed")
-                                if delta_resp.get(k)
-                            }
-                            a11y_text = _compact_a11y(delta_only)
+                            a11y_text = _compact_a11y(entry.get("snapshot", entry), limit=4000)
+                        a11y_section = f"Desktop a11y state:\n{a11y_text}\n"
                     else:
-                        a11y_text = _compact_a11y(delta_resp)
+                        a11y_text = _compact_a11y(entry, limit=4000)
+                        a11y_section = f"Desktop a11y state: {a11y_text}\n"
                 except Exception:
                     try:
                         a11y = axp_rpc(
@@ -646,10 +752,10 @@ def run_axp_cu(
                             {"session_id": session_id, "cap_token": cap_token, "uri": "desktop://a11y"},
                             timeout=15,
                         )
-                        a11y_text = _compact_a11y(a11y)
+                        a11y_text = _compact_a11y(a11y, limit=4000)
                     except Exception as e:
                         a11y_text = json.dumps({"error": str(e)})
-                a11y_section = f"Desktop a11y state: {a11y_text}\n"
+                    a11y_section = f"Desktop a11y state: {a11y_text}\n"
 
             if history:
                 older = history[-8:-1]
@@ -657,92 +763,12 @@ def run_axp_cu(
                 hist_text = "\n".join(hist_entries)
             else:
                 hist_text = "(none yet)"
-            if mode == "axp-cu-visual-sota":
-                tool_sigs = (
-                    'screen_crop(x, y, w, h, coord_space="image", grid=true), '
-                    'ui_click(x, y, button?, double?, hover_ms?, coord_space="image", frame_seq?, stale_mode="structural", verify_visual=true, echo_crop=false), '
-                    'ui_mouse_drag(from_x, from_y, to_x, to_y, button?, duration_ms?, steps?, coord_space="image", verify_visual=true), '
-                    'ui_scroll(x, y, clicks, coord_space="image", frame_seq?, stale_mode="structural", verify_visual=true), '
-                    'ui_type(text, press_enter?, mode="auto", verify_visual=true), '
-                    'ui_hotkey(keys: [str], verify_visual=true), '
-                    'ui_key_press(key, hold_ms?, verify_visual=true)'
-                )
-                tool_enum = (
-                    '"screen_crop"|"ui_click"|"ui_mouse_drag"|"ui_scroll"|'
-                    '"ui_type"|"ui_hotkey"|"ui_key_press"|"done"'
-                )
-                strategy = (
-                    "Pure-visual mode: all coordinates use coord_space=\"image\" matching the attached JPEG dimensions. "
-                    "Use screen_crop(x, y, w, h) to inspect small buttons, icons, menus, or text with a 28px coordinate ruler gutter. "
-                    "Check visual_diff (changed_anywhere, changed_ratio, changed_near_target) after each action; "
-                    "if a click or scroll missed (changed_anywhere=false or changed_near_target=false), call screen_crop to zoom in and self-correct. "
-                    'Verify the final visual state before returning tool="done".'
-                )
-            elif mode == "axp-cu-hybrid":
-                tool_sigs = (
-                    "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
-                    "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), shell_exec(command), "
-                    "resource_inspect_state(path), "
-                    "resource_coherent_exec(command, path?, readiness_command?, verify_command?), "
-                    "office_inspect_sheet(path, sheet?), "
-                    "office_edit_cells(path, edits, sheet?), "
-                    "office_inspect_doc(path, start_block?, max_blocks?), "
-                    "office_edit_doc(path, edits, reopen?), "
-                    "office_inspect_slides(path, slide?), "
-                    "office_edit_slides(path, edits, reopen?), "
-                    "browser_tabs(), browser_navigate(url, tab_id?), "
-                    "browser_dom_snapshot(tab_id?, max_nodes?), browser_click(selector, tab_id?), "
-                    "browser_type(selector, text, press_enter?, tab_id?), browser_eval(expression, tab_id?), "
-                    "browser_screenshot(tab_id?), browser_wait(selector?, ms?, tab_id?)"
-                )
-                tool_enum = (
-                    '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"shell_exec"|'
-                    '"resource_inspect_state"|"resource_coherent_exec"|"office_inspect_sheet"|"office_edit_cells"|'
-                    '"office_inspect_doc"|"office_edit_doc"|"office_inspect_slides"|"office_edit_slides"|'
-                    '"browser_tabs"|"browser_navigate"|"browser_dom_snapshot"|"browser_click"|'
-                    '"browser_type"|"browser_eval"|"browser_screenshot"|"browser_wait"|"done"'
-                )
-                strategy = (
-                    "Strategy: prefer office_inspect_sheet + office_edit_cells for .xlsx spreadsheets, "
-                    "office_inspect_doc + office_edit_doc for .docx documents, "
-                    "and office_inspect_slides + office_edit_slides for .pptx presentations. "
-                    "For Chrome/web tasks, prefer browser_* CDP tools (browser_tabs, browser_dom_snapshot, "
-                    "browser_click, browser_type, browser_navigate, browser_eval, browser_wait) instead of pixel clicking or killing Chrome. "
-                    "Use resource_inspect_state before mutating files open in desktop apps (such as LibreOffice). "
-                    "NEVER run raw pkill/kill on open desktop apps (Chrome, LibreOffice, etc.); "
-                    "use resource_coherent_exec(command, path?, readiness_command?, verify_command?) so open apps are closed cleanly, "
-                    "relaunched with original flags, awaited with readiness_command, and confirmed with verify_command "
-                    "(e.g., to confirm config/service changes took effect, not just written to disk). "
-                    "Use shell_exec (bash/python3/gsettings/dconf/etc.) when it solves or verifies the task directly; "
-                    "if an app already has a file open and you modify it on disk, save/close or use GUI (ui_click/ui_hotkey) "
-                    "so the saved file reflects your changes. Verify the final state before returning tool=\"done\"."
-                )
-            else:
-                tool_sigs = (
-                    "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
-                    "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks)"
-                )
-                tool_enum = '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"done"'
-                if mode == "axp-cu-structured":
-                    strategy = (
-                        "Use the AT-SPI accessibility tree together with the JPEG screenshot to locate UI elements "
-                        "accurately, then act with ui_click, ui_type, ui_hotkey, or ui_scroll. "
-                        'Verify the final state before returning tool="done".'
-                    )
-                else:
-                    strategy = 'Verify the final state before returning tool="done".'
-
             prompt = (
-                f"You are an Ubuntu 22.04 desktop agent controlling a live VM via AXP ({mode}).\n"
                 f"Task: {instruction}\n"
                 f"Step {step}/{max_steps}.\n"
-                f"Tools (compact axp.index): {json.dumps(idx_json)}\n"
-                f"Tool signatures: {tool_sigs}.\n"
                 f"{screen_section}"
                 f"{a11y_section}"
                 f"Previous steps:\n{hist_text}\n"
-                f'Return JSON: {{"tool": {tool_enum}, "args": {{...}}}}.\n'
-                f"{strategy}"
             )
             obs_ms += (time.monotonic() - obs_t0) * 1000.0
 
@@ -752,17 +778,18 @@ def run_axp_cu(
             if pending_crop is not None:
                 crop_bytes, crop_mime, _ = pending_crop
                 if pending_jpeg is None:
-                    act, pt, ot, mpb = call_gemini(
+                    act, pt, ct, ot, tht, tt, mpb = call_gemini(
                         model,
                         api_key,
                         prompt,
                         image_bytes=crop_bytes,
                         image_mime=crop_mime,
                         thinking_budget=tb,
+                        system_prompt=system_prompt,
                     )
                 else:
                     extra_imgs = [(crop_bytes, crop_mime)]
-                    act, pt, ot, mpb = call_gemini(
+                    act, pt, ct, ot, tht, tt, mpb = call_gemini(
                         model,
                         api_key,
                         prompt,
@@ -770,20 +797,25 @@ def run_axp_cu(
                         image_mime="image/jpeg",
                         extra_images=extra_imgs,
                         thinking_budget=tb,
+                        system_prompt=system_prompt,
                     )
                 pending_crop = None
             else:
-                act, pt, ot, mpb = call_gemini(
+                act, pt, ct, ot, tht, tt, mpb = call_gemini(
                     model,
                     api_key,
                     prompt,
                     image_bytes=pending_jpeg,
                     image_mime="image/jpeg",
                     thinking_budget=tb,
+                    system_prompt=system_prompt,
                 )
             llm_ms += (time.monotonic() - llm_t0) * 1000.0
             prompt_toks += pt
+            cached_toks += ct
             out_toks += ot
+            thoughts_toks += tht
+            total_toks += tt
             model_payload_bytes += mpb
 
             if not isinstance(act, dict) or (not act.get("tool") and act.get("done") is not True):
@@ -954,6 +986,9 @@ def run_axp_cu(
         model_payload_bytes=model_payload_bytes,
         a11y_unchanged_hits=a11y_unchanged_hits,
         screen_skipped_model_uploads=screen_skipped_model_uploads,
+        cached_tokens=cached_toks,
+        thoughts_tokens=thoughts_toks,
+        tokens=total_toks,
         repeat=repeat,
     )
 
@@ -1104,6 +1139,9 @@ def main() -> int:
                     model_payload_bytes=int(rec.get("model_payload_bytes", 0)),
                     a11y_unchanged_hits=int(rec.get("a11y_unchanged_hits", 0)),
                     screen_skipped_model_uploads=int(rec.get("screen_skipped_model_uploads", 0)),
+                    cached_tokens=int(rec.get("cached_tokens", 0)),
+                    thoughts_tokens=int(rec.get("thoughts_tokens", 0)),
+                    tokens=int(rec.get("tokens", 0)),
                     repeat=repeat_val,
                 )
                 results.append(tr)
