@@ -29,6 +29,10 @@ harness = false
 name = "throughput"
 harness = false
 
+[[bench]]
+name = "scene"
+harness = false
+
 [dependencies]
 axp-proto = "0.10"
 axp-core = "0.10"
