@@ -151,6 +151,7 @@ def call_gemini(
     image_bytes: bytes | None = None,
     image_mime: str = "image/png",
     extra_images: list[tuple[bytes, str]] | None = None,
+    thinking_budget: int | None = None,
 ) -> tuple[dict[str, Any], int, int, int]:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     parts: list[dict[str, Any]] = [{"text": prompt}]
@@ -174,12 +175,15 @@ def call_gemini(
                 }
             )
 
+    gen_cfg: dict[str, Any] = {
+        "temperature": 0.1,
+        "responseMimeType": "application/json",
+    }
+    if thinking_budget is not None:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": thinking_budget}
     payload = {
         "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-        },
+        "generationConfig": gen_cfg,
     }
     raw_req = json.dumps(payload).encode("utf-8")
     resp: requests.Response | None = None
@@ -465,6 +469,8 @@ def run_axp_cu(
             "tool:office_edit_cells",
             "tool:office_inspect_doc",
             "tool:office_edit_doc",
+            "tool:office_inspect_slides",
+            "tool:office_edit_slides",
             "tool:browser_tabs",
             "tool:browser_navigate",
             "tool:browser_dom_snapshot",
@@ -588,9 +594,9 @@ def run_axp_cu(
                     )
                 if last_visual_diff is not None:
                     vd_line = (
-                        f"Last action visual_diff: changed_anywhere={last_visual_diff.get('changed_anywhere')}, "
-                        f"changed_ratio={last_visual_diff.get('changed_ratio')}, "
-                        f"changed_near_target={last_visual_diff.get('changed_near_target')}"
+                        f"visual_diff: changed={last_visual_diff.get('changed_anywhere')} "
+                        f"ratio={last_visual_diff.get('changed_ratio')} "
+                        f"near={last_visual_diff.get('changed_near_target')}"
                     )
                     if (
                         last_visual_diff.get("changed_anywhere") is False
@@ -682,6 +688,8 @@ def run_axp_cu(
                     "office_edit_cells(path, edits, sheet?), "
                     "office_inspect_doc(path, start_block?, max_blocks?), "
                     "office_edit_doc(path, edits, reopen?), "
+                    "office_inspect_slides(path, slide?), "
+                    "office_edit_slides(path, edits, reopen?), "
                     "browser_tabs(), browser_navigate(url, tab_id?), "
                     "browser_dom_snapshot(tab_id?, max_nodes?), browser_click(selector, tab_id?), "
                     "browser_type(selector, text, press_enter?, tab_id?), browser_eval(expression, tab_id?), "
@@ -690,13 +698,14 @@ def run_axp_cu(
                 tool_enum = (
                     '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"shell_exec"|'
                     '"resource_inspect_state"|"resource_coherent_exec"|"office_inspect_sheet"|"office_edit_cells"|'
-                    '"office_inspect_doc"|"office_edit_doc"|'
+                    '"office_inspect_doc"|"office_edit_doc"|"office_inspect_slides"|"office_edit_slides"|'
                     '"browser_tabs"|"browser_navigate"|"browser_dom_snapshot"|"browser_click"|'
                     '"browser_type"|"browser_eval"|"browser_screenshot"|"browser_wait"|"done"'
                 )
                 strategy = (
-                    "Strategy: prefer office_inspect_sheet + office_edit_cells for .xlsx spreadsheets "
-                    "and office_inspect_doc + office_edit_doc for .docx documents. "
+                    "Strategy: prefer office_inspect_sheet + office_edit_cells for .xlsx spreadsheets, "
+                    "office_inspect_doc + office_edit_doc for .docx documents, "
+                    "and office_inspect_slides + office_edit_slides for .pptx presentations. "
                     "For Chrome/web tasks, prefer browser_* CDP tools (browser_tabs, browser_dom_snapshot, "
                     "browser_click, browser_type, browser_navigate, browser_eval, browser_wait) instead of pixel clicking or killing Chrome. "
                     "Use resource_inspect_state before mutating files open in desktop apps (such as LibreOffice). "
@@ -739,11 +748,17 @@ def run_axp_cu(
 
             llm_t0 = time.monotonic()
             extra_imgs: list[tuple[bytes, str]] | None = None
+            tb = 1024 if mode == "axp-cu-visual-sota" else None
             if pending_crop is not None:
                 crop_bytes, crop_mime, _ = pending_crop
                 if pending_jpeg is None:
                     act, pt, ot, mpb = call_gemini(
-                        model, api_key, prompt, image_bytes=crop_bytes, image_mime=crop_mime
+                        model,
+                        api_key,
+                        prompt,
+                        image_bytes=crop_bytes,
+                        image_mime=crop_mime,
+                        thinking_budget=tb,
                     )
                 else:
                     extra_imgs = [(crop_bytes, crop_mime)]
@@ -754,11 +769,17 @@ def run_axp_cu(
                         image_bytes=pending_jpeg,
                         image_mime="image/jpeg",
                         extra_images=extra_imgs,
+                        thinking_budget=tb,
                     )
                 pending_crop = None
             else:
                 act, pt, ot, mpb = call_gemini(
-                    model, api_key, prompt, image_bytes=pending_jpeg, image_mime="image/jpeg"
+                    model,
+                    api_key,
+                    prompt,
+                    image_bytes=pending_jpeg,
+                    image_mime="image/jpeg",
+                    thinking_budget=tb,
                 )
             llm_ms += (time.monotonic() - llm_t0) * 1000.0
             prompt_toks += pt
