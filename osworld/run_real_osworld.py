@@ -412,6 +412,9 @@ def run_axp_cu(
     axp_bin: str,
     mode: str = "axp-cu-hybrid",
     repeat: int = 1,
+    ocr_models_dir: str | None = None,
+    ocr_tier: str = "tiny",
+    use_scene: bool = True,
 ) -> TaskResult:
     if mode == "axp-cu":
         mode = "axp-cu-hybrid"
@@ -437,6 +440,8 @@ def run_axp_cu(
         axp_cmd.extend(["--backend", "osworld"])
     elif mode == "axp-cu-hybrid":
         axp_cmd.extend(["--plugin", "office", "--plugin", "browser"])
+    if ocr_models_dir and os.path.isdir(ocr_models_dir):
+        axp_cmd.extend(["--ocr-models-dir", ocr_models_dir, "--ocr-tier", ocr_tier])
     axp_env = os.environ.copy()
     axp_env["AXP_CU_CDP_URL"] = f"http://127.0.0.1:{chromium_port}"
     proc = subprocess.Popen(
@@ -751,8 +756,28 @@ def run_axp_cu(
                         )
                     screen_section += vd_line + "\n"
 
+            scene_section = ""
+            if use_scene and mode in ("axp-cu-visual-sota", "axp-cu-structured", "axp-cu-default", "axp-cu-hybrid"):
+                try:
+                    scene_uri = "desktop://scene?format=lines&ocr=auto"
+                    scene_resp = axp_rpc(
+                        "state.read",
+                        {"session_id": session_id, "cap_token": cap_token, "uri": scene_uri},
+                        timeout=20,
+                    )
+                    if isinstance(scene_resp, str):
+                        scene_resp = json.loads(scene_resp)
+                    s_entry = scene_resp.get("value", scene_resp) if isinstance(scene_resp, dict) else scene_resp
+                    if isinstance(s_entry, dict) and isinstance(s_entry.get("text"), str) and s_entry["text"].strip():
+                        s_text = s_entry["text"].strip()
+                        if len(s_text) > 3000:
+                            s_text = s_text[:3000] + "...[truncated]"
+                        scene_section = f"Desktop UI scene (compartments + ranked elements):\n{s_text}\n"
+                except Exception:
+                    scene_section = ""
+
             a11y_section = ""
-            if use_a11y:
+            if use_a11y and not scene_section:
                 delta_uri = (
                     "desktop://a11y/compact?format=lines"
                     if a11y_seq is None
@@ -806,6 +831,7 @@ def run_axp_cu(
                 f"Task: {instruction}\n"
                 f"Step {step}/{max_steps}.\n"
                 f"{screen_section}"
+                f"{scene_section}"
                 f"{a11y_section}"
                 f"Previous steps:\n{hist_text}\n"
             )
@@ -1101,6 +1127,13 @@ def main() -> int:
     parser.add_argument("--max-steps", type=int, default=15)
     parser.add_argument("--repeats", type=int, default=1, help="Number of repeats per (task, mode)")
     parser.add_argument("--axp-bin", default="/data/Projects/axp-cu/target/release/axp-cu-server")
+    parser.add_argument(
+        "--ocr-models-dir",
+        default="/data/Projects/axp-bench/.cache/ocr-models",
+        help="Optional directory with PP-OCRv6 models (passed to axp-cu-server --ocr-models-dir if present)",
+    )
+    parser.add_argument("--ocr-tier", choices=["tiny", "small"], default="tiny")
+    parser.add_argument("--no-scene", action="store_true", help="Disable desktop://scene state reads")
     parser.add_argument("--output", default=None)
     parser.add_argument(
         "--resume",
@@ -1252,6 +1285,9 @@ def main() -> int:
                                     args.axp_bin,
                                     mode=mode,
                                     repeat=repeat,
+                                    ocr_models_dir=args.ocr_models_dir,
+                                    ocr_tier=args.ocr_tier,
+                                    use_scene=not args.no_scene,
                                 )
                             results.append(res)
                             completed.add((res.mode, res.domain, res.task_id, res.repeat))
