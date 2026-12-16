@@ -44,6 +44,18 @@ DockerProvider._create_container = _podman_create_container
 
 
 DOMAINS = ["os", "libreoffice_calc", "libreoffice_writer", "chrome", "vs_code"]
+ALL_10_DOMAINS = [
+    "os",
+    "libreoffice_calc",
+    "libreoffice_writer",
+    "libreoffice_impress",
+    "chrome",
+    "vs_code",
+    "vlc",
+    "gimp",
+    "thunderbird",
+    "multi_apps",
+]
 
 
 @dataclass
@@ -85,6 +97,7 @@ def discover_tasks(
     num_tasks: int,
     task_ids: list[str] | None,
     task_id_filters: list[str] | None = None,
+    nogdrive: bool = False,
 ) -> list[tuple[str, Path]]:
     examples_dir = OSWORLD_ROOT / "evaluation_examples" / "examples"
 
@@ -124,17 +137,28 @@ def discover_tasks(
                 p = examples_dir / raw
             out.append((p.parent.name, p))
         return out
+    active_domains = ALL_10_DOMAINS if nogdrive else DOMAINS
     per_domain: dict[str, list[Path]] = {}
-    for dom in DOMAINS:
-        files = sorted(Path(p) for p in glob.glob(str(examples_dir / dom / "*.json")))
-        if files:
-            per_domain[dom] = files
+    if nogdrive:
+        nogdrive_path = OSWORLD_ROOT / "evaluation_examples" / "test_nogdrive.json"
+        with open(nogdrive_path, encoding="utf-8") as f:
+            nogdrive_map = json.load(f)
+        for dom in active_domains:
+            ids = nogdrive_map.get(dom, [])
+            files = [examples_dir / dom / f"{tid}.json" for tid in ids if (examples_dir / dom / f"{tid}.json").exists()]
+            if files:
+                per_domain[dom] = files
+    else:
+        for dom in active_domains:
+            files = sorted(Path(p) for p in glob.glob(str(examples_dir / dom / "*.json")))
+            if files:
+                per_domain[dom] = files
 
     selected: list[tuple[str, Path]] = []
     idx = 0
     while len(selected) < num_tasks:
         added = False
-        for dom in DOMAINS:
+        for dom in active_domains:
             files = per_domain.get(dom, [])
             if idx < len(files):
                 selected.append((dom, files[idx]))
@@ -653,7 +677,8 @@ def run_axp_cu(
         elif mode == "axp-cu-hybrid":
             tool_sigs = (
                 "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
-                "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), shell_exec(command), "
+                "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), "
+                "ui_a11y_invoke(node_id), ui_a11y_set_value(node_id, text), shell_exec(command), "
                 "resource_inspect_state(path), "
                 "resource_coherent_exec(command, path?, readiness_command?, verify_command?), "
                 "office_inspect_sheet(path, sheet?), "
@@ -668,7 +693,7 @@ def run_axp_cu(
                 "browser_screenshot(tab_id?), browser_wait(selector?, ms?, tab_id?)"
             )
             tool_enum = (
-                '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"shell_exec"|'
+                '"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"ui_a11y_invoke"|"ui_a11y_set_value"|"shell_exec"|'
                 '"resource_inspect_state"|"resource_coherent_exec"|"office_inspect_sheet"|"office_edit_cells"|'
                 '"office_inspect_doc"|"office_edit_doc"|"office_inspect_slides"|"office_edit_slides"|'
                 '"browser_tabs"|"browser_navigate"|"browser_dom_snapshot"|"browser_click"|'
@@ -717,6 +742,7 @@ def run_axp_cu(
         last_visual_diff: dict[str, Any] | None = None
         pending_crop: tuple[bytes, str, dict[str, Any]] | None = None
         a11y_seq: int | None = None
+        scene_seq: int | None = None
         need_jpeg = True
         for step in range(1, max_steps + 1):
             steps = step
@@ -759,7 +785,11 @@ def run_axp_cu(
             scene_section = ""
             if use_scene and mode in ("axp-cu-visual-sota", "axp-cu-structured", "axp-cu-default", "axp-cu-hybrid"):
                 try:
-                    scene_uri = "desktop://scene?format=lines&ocr=auto"
+                    scene_uri = (
+                        "desktop://scene?format=lines&ocr=auto"
+                        if scene_seq is None
+                        else f"desktop://scene?format=lines&ocr=auto&since={scene_seq}"
+                    )
                     scene_resp = axp_rpc(
                         "state.read",
                         {"session_id": session_id, "cap_token": cap_token, "uri": scene_uri},
@@ -768,7 +798,14 @@ def run_axp_cu(
                     if isinstance(scene_resp, str):
                         scene_resp = json.loads(scene_resp)
                     s_entry = scene_resp.get("value", scene_resp) if isinstance(scene_resp, dict) else scene_resp
-                    if isinstance(s_entry, dict) and isinstance(s_entry.get("text"), str) and s_entry["text"].strip():
+                    if isinstance(s_entry, dict) and s_entry.get("unchanged") is True:
+                        a11y_unchanged_hits += 1
+                        if "seq" in s_entry:
+                            scene_seq = s_entry["seq"]
+                        scene_section = "scene: unchanged\n"
+                    elif isinstance(s_entry, dict) and isinstance(s_entry.get("text"), str) and s_entry["text"].strip():
+                        if "seq" in s_entry:
+                            scene_seq = s_entry["seq"]
                         s_text = s_entry["text"].strip()
                         if len(s_text) > 3000:
                             s_text = s_text[:3000] + "...[truncated]"
@@ -1134,6 +1171,11 @@ def main() -> int:
     )
     parser.add_argument("--ocr-tier", choices=["tiny", "small"], default="tiny")
     parser.add_argument("--no-scene", action="store_true", help="Disable desktop://scene state reads")
+    parser.add_argument(
+        "--nogdrive",
+        action="store_true",
+        help="Select tasks round-robin across all 10 OSWorld domains from test_nogdrive.json",
+    )
     parser.add_argument("--output", default=None)
     parser.add_argument(
         "--resume",
@@ -1149,7 +1191,7 @@ def main() -> int:
         print("Error: GEMINI_API_KEY or GOOGLE_API_KEY must be set", file=sys.stderr)
         return 1
 
-    tasks = discover_tasks(args.tasks, args.task_ids, args.task_id_filters)
+    tasks = discover_tasks(args.tasks, args.task_ids, args.task_id_filters, nogdrive=args.nogdrive)
     if not tasks:
         print("Error: no OSWorld tasks found", file=sys.stderr)
         return 1
