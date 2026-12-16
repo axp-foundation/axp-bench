@@ -705,7 +705,7 @@ fn build_scenarios(steps: usize, seed: u64) -> Vec<BenchmarkScenario> {
         let base_r = (rng.next_u64() & 0xff) as u8;
         let base_g = ((rng.next_u64() >> 8) & 0xff) as u8;
         let base_b = ((rng.next_u64() >> 16) & 0xff) as u8;
-        for (px_idx, chunk) in rgb.chunks_exact_mut(3).enumerate() {
+        for (px_idx, chunk) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let delta = ((px_idx + step_idx) & 0x1f) as u8;
             chunk[0] = base_r.wrapping_add(delta);
             chunk[1] = base_g.wrapping_add(delta.wrapping_mul(2));

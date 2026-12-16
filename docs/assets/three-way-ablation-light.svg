@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="330" viewBox="0 0 920 330" font-family="ui-sans-serif, -apple-system, system-ui, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>Zero-Plugin Baseline vs Plugin-Accelerated AXP-CU (5 Core Desktop Domains)</title>
+  <rect width="920" height="330" rx="12" fill="#ffffff"/>
+  <rect x="0.5" y="0.5" width="919" height="329" rx="12" fill="none" stroke="#e2e8f0"/>
+
+  <!-- Header -->
+  <text x="28" y="36" font-size="18" font-weight="700" fill="#0f172a">Zero-Plugin Baseline vs Plugin-Accelerated AXP-CU (5 Core Desktop Domains)</text>
+  <text x="28" y="56" font-size="12.5" fill="#475569">Same LLM &amp; VM · Proves AXP-CU wins out of the box and scales further with plugins</text>
+
+  <!-- Legend -->
+  <rect x="28" y="70" width="10" height="10" rx="2" fill="#64748b"/>
+  <text x="44" y="79" font-size="11.5" font-weight="600" fill="#475569">Visual CU</text>
+  <rect x="130" y="70" width="10" height="10" rx="2" fill="#3b82f6"/>
+  <text x="146" y="79" font-size="11.5" font-weight="600" fill="#1d4ed8">AXP-CU Default (0 plugins)</text>
+  <rect x="330" y="70" width="10" height="10" rx="2" fill="#0d9488"/>
+  <text x="346" y="79" font-size="11.5" font-weight="600" fill="#0d9488">AXP-CU + Plugins</text>
+
+  <!-- Panel 1: Pass Rate -->
+  <rect x="28" y="92" width="422" height="104" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="44" y="114" font-size="13" font-weight="700" fill="#0f172a">Pass Rate (Higher Is Better)</text>
+
+  <text x="44" y="136" font-size="11.5" fill="#475569">Visual CU</text>
+  <rect x="150" y="126" width="180" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="150" y="126" width="108" height="11" rx="5.5" fill="#64748b"/>
+  <text x="434" y="136" text-anchor="end" font-size="11.5" font-weight="600" fill="#475569">60% (3/5)</text>
+
+  <text x="44" y="158" font-size="11.5" fill="#1d4ed8">0 plugins</text>
+  <rect x="150" y="148" width="180" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="150" y="148" width="144" height="11" rx="5.5" fill="#3b82f6"/>
+  <text x="434" y="158" text-anchor="end" font-size="11.5" font-weight="600" fill="#1d4ed8">80% (4/5)</text>
+
+  <text x="44" y="180" font-size="11.5" font-weight="600" fill="#0d9488">+ Plugins</text>
+  <rect x="150" y="170" width="180" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="150" y="170" width="180" height="11" rx="5.5" fill="#0d9488"/>
+  <text x="434" y="180" text-anchor="end" font-size="11.5" font-weight="700" fill="#0d9488">100% (5/5)</text>
+
+  <!-- Panel 2: Mean Agent Time -->
+  <rect x="470" y="92" width="422" height="104" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="486" y="114" font-size="13" font-weight="700" fill="#0f172a">Mean Agent Time (Lower Is Better)</text>
+
+  <text x="486" y="136" font-size="11.5" fill="#475569">Visual CU</text>
+  <rect x="592" y="126" width="170" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="592" y="126" width="170" height="11" rx="5.5" fill="#64748b"/>
+  <text x="876" y="136" text-anchor="end" font-size="11.5" font-weight="600" fill="#475569">176.7 s</text>
+
+  <text x="486" y="158" font-size="11.5" fill="#1d4ed8">0 plugins</text>
+  <rect x="592" y="148" width="170" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="592" y="148" width="91" height="11" rx="5.5" fill="#3b82f6"/>
+  <text x="876" y="158" text-anchor="end" font-size="11.5" font-weight="600" fill="#1d4ed8">94.7 s (1.86×)</text>
+
+  <text x="486" y="180" font-size="11.5" font-weight="600" fill="#0d9488">+ Plugins</text>
+  <rect x="592" y="170" width="170" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="592" y="170" width="58" height="11" rx="5.5" fill="#0d9488"/>
+  <text x="876" y="180" text-anchor="end" font-size="11.5" font-weight="700" fill="#0d9488">60.7 s (2.91×)</text>
+
+  <!-- Panel 3: Wire Traffic / Task -->
+  <rect x="28" y="208" width="422" height="104" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="44" y="230" font-size="13" font-weight="700" fill="#0f172a">Wire Traffic / Task (Lower Is Better)</text>
+
+  <text x="44" y="252" font-size="11.5" fill="#475569">Visual CU</text>
+  <rect x="150" y="242" width="160" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="150" y="242" width="160" height="11" rx="5.5" fill="#64748b"/>
+  <text x="434" y="252" text-anchor="end" font-size="11.5" font-weight="600" fill="#475569">6.55 MB</text>
+
+  <text x="44" y="274" font-size="11.5" fill="#1d4ed8">0 plugins</text>
+  <rect x="150" y="264" width="160" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="150" y="264" width="18" height="11" rx="5.5" fill="#3b82f6"/>
+  <text x="434" y="274" text-anchor="end" font-size="11.5" font-weight="600" fill="#1d4ed8">756 KB (8.7× less)</text>
+
+  <text x="44" y="296" font-size="11.5" font-weight="600" fill="#0d9488">+ Plugins</text>
+  <rect x="150" y="286" width="160" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="150" y="286" width="4" height="11" rx="2" fill="#0d9488"/>
+  <text x="434" y="296" text-anchor="end" font-size="11.5" font-weight="700" fill="#0d9488">96 KB (68.3× less)</text>
+
+  <!-- Panel 4: Total Tokens / Task -->
+  <rect x="470" y="208" width="422" height="104" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="486" y="230" font-size="13" font-weight="700" fill="#0f172a">Total Tokens / Task (Lower Is Better)</text>
+
+  <text x="486" y="252" font-size="11.5" fill="#475569">Visual CU</text>
+  <rect x="592" y="242" width="170" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="592" y="242" width="170" height="11" rx="5.5" fill="#64748b"/>
+  <text x="876" y="252" text-anchor="end" font-size="11.5" font-weight="600" fill="#475569">40,474</text>
+
+  <text x="486" y="274" font-size="11.5" fill="#1d4ed8">0 plugins</text>
+  <rect x="592" y="264" width="170" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="592" y="264" width="149" height="11" rx="5.5" fill="#3b82f6"/>
+  <text x="876" y="274" text-anchor="end" font-size="11.5" font-weight="600" fill="#1d4ed8">35,405 (-12.5%)</text>
+
+  <text x="486" y="296" font-size="11.5" font-weight="600" fill="#0d9488">+ Plugins</text>
+  <rect x="592" y="286" width="170" height="11" rx="5.5" fill="#e2e8f0"/>
+  <rect x="592" y="286" width="160" height="11" rx="5.5" fill="#0d9488"/>
+  <text x="876" y="296" text-anchor="end" font-size="11.5" font-weight="700" fill="#0d9488">38,140 (-5.8%)</text>
+</svg>

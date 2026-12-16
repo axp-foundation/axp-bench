@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="340" viewBox="0 0 920 340" font-family="ui-sans-serif, -apple-system, system-ui, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>OSWorld 2.1 — 20 Tasks Across All 10 Desktop Domains (40 Matched Runs)</title>
+  <rect width="920" height="340" rx="12" fill="#ffffff"/>
+  <rect x="0.5" y="0.5" width="919" height="339" rx="12" fill="none" stroke="#e2e8f0"/>
+
+  <!-- Header -->
+  <text x="28" y="38" font-size="18" font-weight="700" fill="#0f172a">OSWorld 2.1 — 20 Tasks Across All 10 Desktop Domains (40 Matched Runs)</text>
+  <text x="28" y="60" font-size="12.5" fill="#475569">Same LLM (Gemini 4 Hydrogen) · Same Ubuntu Desktop VM · Unmodified Upstream Evaluators · axp-cu v0.9.0</text>
+
+  <!-- Card 1: Task Success Rate -->
+  <rect x="28" y="82" width="276" height="230" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="46" y="108" font-size="14" font-weight="700" fill="#0f172a">Task Success Rate</text>
+  <rect x="46" y="118" width="142" height="22" rx="11" fill="#0d9488" fill-opacity="0.12"/>
+  <text x="117" y="133" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0d9488">3.25× higher (+45 pp)</text>
+
+  <text x="46" y="168" font-size="12" font-weight="600" fill="#475569">Visual CU</text>
+  <text x="286" y="168" text-anchor="end" font-size="12" font-weight="600" fill="#475569">20.0% (4 / 20)</text>
+  <rect x="46" y="176" width="240" height="14" rx="7" fill="#e2e8f0"/>
+  <rect x="46" y="176" width="48" height="14" rx="7" fill="#64748b"/>
+
+  <text x="46" y="220" font-size="12" font-weight="600" fill="#0f172a">AXP-CU Hybrid</text>
+  <text x="286" y="220" text-anchor="end" font-size="12" font-weight="700" fill="#0d9488">65.0% (13 / 20)</text>
+  <rect x="46" y="228" width="240" height="14" rx="7" fill="#e2e8f0"/>
+  <rect x="46" y="228" width="156" height="14" rx="7" fill="#0d9488"/>
+
+  <text x="46" y="286" font-size="11" fill="#64748b">Higher is better · 2 tasks per domain</text>
+
+  <!-- Card 2: Speed (Lower Is Better) -->
+  <rect x="322" y="82" width="276" height="230" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="340" y="108" font-size="14" font-weight="700" fill="#0f172a">Speed (Lower Is Better)</text>
+
+  <!-- Sub-metric 1: Mean Agent Time -->
+  <text x="340" y="138" font-size="12" font-weight="600" fill="#0f172a">Mean Agent Time</text>
+  <rect x="502" y="124" width="78" height="20" rx="10" fill="#0d9488" fill-opacity="0.12"/>
+  <text x="541" y="138" text-anchor="middle" font-size="11" font-weight="600" fill="#0d9488">1.52× faster</text>
+
+  <text x="340" y="160" font-size="11.5" fill="#475569">Visual CU: 145.1 s</text>
+  <rect x="340" y="166" width="240" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="340" y="166" width="240" height="10" rx="5" fill="#64748b"/>
+
+  <text x="340" y="192" font-size="11.5" font-weight="600" fill="#0d9488">AXP-CU Hybrid: 95.3 s</text>
+  <rect x="340" y="198" width="240" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="340" y="198" width="158" height="10" rx="5" fill="#0d9488"/>
+
+  <!-- Sub-metric 2: Execution Time -->
+  <text x="340" y="234" font-size="12" font-weight="600" fill="#0f172a">Execution Time</text>
+  <rect x="502" y="220" width="78" height="20" rx="10" fill="#0d9488" fill-opacity="0.12"/>
+  <text x="541" y="234" text-anchor="middle" font-size="11" font-weight="600" fill="#0d9488">6.19× faster</text>
+
+  <text x="340" y="256" font-size="11.5" fill="#475569">Visual CU: 38.7 s</text>
+  <rect x="340" y="262" width="240" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="340" y="262" width="240" height="10" rx="5" fill="#64748b"/>
+
+  <text x="340" y="288" font-size="11.5" font-weight="600" fill="#0d9488">AXP-CU Hybrid: 6.3 s</text>
+  <rect x="340" y="294" width="240" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="340" y="294" width="39" height="10" rx="5" fill="#0d9488"/>
+
+  <!-- Card 3: Data Traffic per Task -->
+  <rect x="616" y="82" width="276" height="230" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="634" y="108" font-size="14" font-weight="700" fill="#0f172a">Data Traffic per Task</text>
+
+  <!-- Sub-metric 1: Host Wire -->
+  <text x="634" y="138" font-size="12" font-weight="600" fill="#0f172a">Host Wire</text>
+  <rect x="756" y="124" width="122" height="20" rx="10" fill="#0d9488" fill-opacity="0.12"/>
+  <text x="817" y="138" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0d9488">35.6× less (-97.2%)</text>
+
+  <text x="634" y="160" font-size="11.5" fill="#475569">Visual CU: 8.38 MB</text>
+  <rect x="634" y="166" width="240" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="634" y="166" width="240" height="10" rx="5" fill="#64748b"/>
+
+  <text x="634" y="192" font-size="11.5" font-weight="600" fill="#0d9488">AXP-CU Hybrid: 235 KB</text>
+  <rect x="634" y="198" width="240" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="634" y="198" width="7" height="10" rx="3.5" fill="#0d9488"/>
+
+  <!-- Sub-metric 2: Model Payload -->
+  <text x="634" y="234" font-size="12" font-weight="600" fill="#0f172a">Model Payload</text>
+  <rect x="756" y="220" width="122" height="20" rx="10" fill="#0d9488" fill-opacity="0.12"/>
+  <text x="817" y="234" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0d9488">33.6× less (-97.0%)</text>
+
+  <text x="634" y="256" font-size="11.5" fill="#475569">Visual CU: 11.19 MB</text>
+  <rect x="634" y="262" width="240" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="634" y="262" width="240" height="10" rx="5" fill="#64748b"/>
+
+  <text x="634" y="288" font-size="11.5" font-weight="600" fill="#0d9488">AXP-CU Hybrid: 333 KB</text>
+  <rect x="634" y="294" width="240" height="10" rx="5" fill="#e2e8f0"/>
+  <rect x="634" y="294" width="8" height="10" rx="4" fill="#0d9488"/>
+</svg>

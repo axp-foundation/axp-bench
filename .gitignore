@@ -1,6 +1,8 @@
 /target
 vendor/
 results/
+cache/
+docker_vm_data/
 .agents/prep/
 **/*.rs.bk
 .DS_Store

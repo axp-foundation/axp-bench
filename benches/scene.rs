@@ -261,7 +261,10 @@ fn scene_tier0_modal_disambiguation(b: &mut Bencher) {
             _ => unreachable!("LabelMatchPolicy resolves synchronously"),
         };
         debug_assert_eq!(
-            decision.ranked_actions.first().map(|a| a.candidate_id.as_str()),
+            decision
+                .ranked_actions
+                .first()
+                .map(|a| a.candidate_id.as_str()),
             Some("ocr:4")
         );
         black_box(decision)

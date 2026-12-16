@@ -2,10 +2,11 @@
 name = "axp-bench"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "Apache-2.0"
+repository = "https://github.com/ml-rust/axp-bench"
 publish = false
-description = "Standalone benchmark harness for AXP vs MCP vs visual computer use (fluxbench + 60s Skydive-style reactive runner)"
+description = "Reproducible benchmark suite comparing AXP, AXP-CU, MCP, and screenshot-based computer use"
 
 [lints.rust]
 unsafe_code = "deny"
@@ -38,8 +39,8 @@ axp-proto = "0.10"
 axp-core = "0.10"
 axp-transport = "0.10"
 axp-client = "0.10"
-axp-cu-core = { path = "../axp-cu/crates/axp-cu-core" }
-axp-cu-reactive = { path = "../axp-cu/crates/axp-cu-reactive", features = ["remote", "onnx"] }
+axp-cu-core = "0.9"
+axp-cu-reactive = { version = "0.9", features = ["remote", "onnx"] }
 
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }

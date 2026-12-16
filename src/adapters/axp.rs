@@ -40,10 +40,10 @@ impl SquareStateProvider {
 
 impl StateProvider for SquareStateProvider {
     fn list(&self, prefix: Option<&str>) -> Vec<StateSummary> {
-        if let Some(p) = prefix {
-            if !TARGET_STATE_URI.starts_with(p) {
-                return Vec::new();
-            }
+        if let Some(p) = prefix
+            && !TARGET_STATE_URI.starts_with(p)
+        {
+            return Vec::new();
         }
         let target = self.engine.current_target();
         vec![StateSummary {

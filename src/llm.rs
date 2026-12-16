@@ -684,10 +684,10 @@ async fn run_axp_agent(
     };
 
     loop {
-        if let Some(dl) = deadline {
-            if Instant::now() >= dl {
-                break;
-            }
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            break;
         }
 
         let t_obs0 = Instant::now();
@@ -716,10 +716,10 @@ async fn run_axp_agent(
         let out: ClickOutput = serde_json::from_value(result)?;
 
         if out.hit {
-            if let Some(sub) = session.subscription.as_mut() {
-                if sub.next_event().await?.is_none() {
-                    return Err("SSE state subscription closed".into());
-                }
+            if let Some(sub) = session.subscription.as_mut()
+                && sub.next_event().await?.is_none()
+            {
+                return Err("SSE state subscription closed".into());
             }
             session.cur_target = out.next;
         }
@@ -784,10 +784,10 @@ async fn run_axp_cu_local_visual(
     };
 
     loop {
-        if let Some(dl) = deadline {
-            if Instant::now() >= dl {
-                break;
-            }
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            break;
         }
 
         let t_obs0 = Instant::now();
@@ -839,10 +839,10 @@ async fn run_axp_cu_local_visual(
         let out: ClickOutput = serde_json::from_value(result)?;
 
         if out.hit {
-            if let Some(sub) = session.subscription.as_mut() {
-                if sub.next_event().await?.is_none() {
-                    return Err("SSE state subscription closed".into());
-                }
+            if let Some(sub) = session.subscription.as_mut()
+                && sub.next_event().await?.is_none()
+            {
+                return Err("SSE state subscription closed".into());
             }
             session.cur_target = out.next;
         }
@@ -914,10 +914,10 @@ async fn run_mcp_agent(
     };
 
     loop {
-        if let Some(dl) = deadline {
-            if Instant::now() >= dl {
-                break;
-            }
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            break;
         }
 
         let bytes_before =
@@ -1008,10 +1008,10 @@ async fn run_visual_agent(
     };
 
     loop {
-        if let Some(dl) = deadline {
-            if Instant::now() >= dl {
-                break;
-            }
+        if let Some(dl) = deadline
+            && Instant::now() >= dl
+        {
+            break;
         }
 
         let t_obs0 = Instant::now();
