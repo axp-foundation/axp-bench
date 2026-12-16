@@ -150,6 +150,7 @@ def call_gemini(
     prompt: str,
     image_bytes: bytes | None = None,
     image_mime: str = "image/png",
+    extra_images: list[tuple[bytes, str]] | None = None,
 ) -> tuple[dict[str, Any], int, int, int]:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     parts: list[dict[str, Any]] = [{"text": prompt}]
@@ -162,6 +163,16 @@ def call_gemini(
                 }
             }
         )
+    if extra_images:
+        for extra_bytes, extra_mime in extra_images:
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": extra_mime,
+                        "data": base64.b64encode(extra_bytes).decode("ascii"),
+                    }
+                }
+            )
 
     payload = {
         "contents": [{"role": "user", "parts": parts}],
@@ -400,7 +411,9 @@ def run_axp_cu(
         "--listen",
         f"127.0.0.1:{axp_port}",
     ]
-    if mode == "axp-cu-hybrid":
+    if mode == "axp-cu-visual-sota":
+        axp_cmd.extend(["--backend", "osworld"])
+    elif mode == "axp-cu-hybrid":
         axp_cmd.extend(["--plugin", "office", "--plugin", "browser"])
     axp_env = os.environ.copy()
     axp_env["AXP_CU_CDP_URL"] = f"http://127.0.0.1:{chromium_port}"
@@ -424,6 +437,8 @@ def run_axp_cu(
     screen_skipped_model_uploads = 0
     last_screen_etag: str | None = None
     last_frame_seq: int | None = None
+    last_image_width: int | None = None
+    last_image_height: int | None = None
 
     ui_caps = [
         "tool:ui_click",
@@ -431,7 +446,17 @@ def run_axp_cu(
         "tool:ui_hotkey",
         "tool:ui_scroll",
     ]
-    if mode == "axp-cu-hybrid":
+    if mode == "axp-cu-visual-sota":
+        capabilities = [
+            "tool:screen_crop",
+            "tool:ui_click",
+            "tool:ui_mouse_drag",
+            "tool:ui_scroll",
+            "tool:ui_type",
+            "tool:ui_hotkey",
+            "tool:ui_key_press",
+        ]
+    elif mode == "axp-cu-hybrid":
         capabilities = ui_caps + [
             "tool:shell_exec",
             "tool:resource_inspect_state",
@@ -492,7 +517,7 @@ def run_axp_cu(
         )
 
         def capture_jpeg() -> tuple[bytes | None, bool]:
-            nonlocal screen_304_hits, last_screen_etag, last_frame_seq, axp_wire_bytes
+            nonlocal screen_304_hits, last_screen_etag, last_frame_seq, last_image_width, last_image_height, axp_wire_bytes
             try:
                 headers = {"If-None-Match": last_screen_etag} if last_screen_etag else {}
                 r = requests.get(
@@ -503,6 +528,12 @@ def run_axp_cu(
                 )
                 axp_wire_bytes += len(r.content)
                 frame_seq_hdr = r.headers.get("X-Frame-Seq")
+                img_w_hdr = r.headers.get("X-Image-Width")
+                img_h_hdr = r.headers.get("X-Image-Height")
+                if img_w_hdr and img_w_hdr.isdigit():
+                    last_image_width = int(img_w_hdr)
+                if img_h_hdr and img_h_hdr.isdigit():
+                    last_image_height = int(img_h_hdr)
                 if r.status_code == 304:
                     screen_304_hits += 1
                     etag = r.headers.get("ETag")
@@ -529,6 +560,8 @@ def run_axp_cu(
 
         history: list[str] = []
         last_obs: str | None = None
+        last_visual_diff: dict[str, Any] | None = None
+        pending_crop: tuple[bytes, str, dict[str, Any]] | None = None
         a11y_seq: int | None = None
         need_jpeg = True
         for step in range(1, max_steps + 1):
@@ -541,6 +574,33 @@ def run_axp_cu(
                 screen_section = "[screen unchanged since last step]\n"
             else:
                 screen_section = ""
+            if mode == "axp-cu-visual-sota":
+                if last_image_width is not None and last_image_height is not None:
+                    screen_section += (
+                        f"Screen image dimensions: {last_image_width}x{last_image_height} "
+                        f"(frame_seq={last_frame_seq}; use coord_space=\"image\").\n"
+                    )
+                if pending_crop is not None:
+                    _crop_bytes, _crop_mime, crop_meta = pending_crop
+                    screen_section += (
+                        f"Attached zoomed screen_crop PNG (with {crop_meta.get('gutter_px', 28)}px ruler gutter): "
+                        f"{json.dumps(crop_meta)}\n"
+                    )
+                if last_visual_diff is not None:
+                    vd_line = (
+                        f"Last action visual_diff: changed_anywhere={last_visual_diff.get('changed_anywhere')}, "
+                        f"changed_ratio={last_visual_diff.get('changed_ratio')}, "
+                        f"changed_near_target={last_visual_diff.get('changed_near_target')}"
+                    )
+                    if (
+                        last_visual_diff.get("changed_anywhere") is False
+                        or last_visual_diff.get("changed_near_target") is False
+                    ):
+                        vd_line += (
+                            " -> WARNING: little/no change near target; use screen_crop(x, y, w, h) "
+                            "to zoom in and inspect exact coordinates before retrying."
+                        )
+                    screen_section += vd_line + "\n"
 
             a11y_section = ""
             if use_a11y:
@@ -591,7 +651,28 @@ def run_axp_cu(
                 hist_text = "\n".join(hist_entries)
             else:
                 hist_text = "(none yet)"
-            if mode == "axp-cu-hybrid":
+            if mode == "axp-cu-visual-sota":
+                tool_sigs = (
+                    'screen_crop(x, y, w, h, coord_space="image", grid=true), '
+                    'ui_click(x, y, button?, double?, hover_ms?, coord_space="image", frame_seq?, stale_mode="structural", verify_visual=true, echo_crop=false), '
+                    'ui_mouse_drag(from_x, from_y, to_x, to_y, button?, duration_ms?, steps?, coord_space="image", verify_visual=true), '
+                    'ui_scroll(x, y, clicks, coord_space="image", frame_seq?, stale_mode="structural", verify_visual=true), '
+                    'ui_type(text, press_enter?, mode="auto", verify_visual=true), '
+                    'ui_hotkey(keys: [str], verify_visual=true), '
+                    'ui_key_press(key, hold_ms?, verify_visual=true)'
+                )
+                tool_enum = (
+                    '"screen_crop"|"ui_click"|"ui_mouse_drag"|"ui_scroll"|'
+                    '"ui_type"|"ui_hotkey"|"ui_key_press"|"done"'
+                )
+                strategy = (
+                    "Pure-visual mode: all coordinates use coord_space=\"image\" matching the attached JPEG dimensions. "
+                    "Use screen_crop(x, y, w, h) to inspect small buttons, icons, menus, or text with a 28px coordinate ruler gutter. "
+                    "Check visual_diff (changed_anywhere, changed_ratio, changed_near_target) after each action; "
+                    "if a click or scroll missed (changed_anywhere=false or changed_near_target=false), call screen_crop to zoom in and self-correct. "
+                    'Verify the final visual state before returning tool="done".'
+                )
+            elif mode == "axp-cu-hybrid":
                 tool_sigs = (
                     "ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
                     "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), shell_exec(command), "
@@ -657,9 +738,28 @@ def run_axp_cu(
             obs_ms += (time.monotonic() - obs_t0) * 1000.0
 
             llm_t0 = time.monotonic()
-            act, pt, ot, mpb = call_gemini(
-                model, api_key, prompt, image_bytes=pending_jpeg, image_mime="image/jpeg"
-            )
+            extra_imgs: list[tuple[bytes, str]] | None = None
+            if pending_crop is not None:
+                crop_bytes, crop_mime, _ = pending_crop
+                if pending_jpeg is None:
+                    act, pt, ot, mpb = call_gemini(
+                        model, api_key, prompt, image_bytes=crop_bytes, image_mime=crop_mime
+                    )
+                else:
+                    extra_imgs = [(crop_bytes, crop_mime)]
+                    act, pt, ot, mpb = call_gemini(
+                        model,
+                        api_key,
+                        prompt,
+                        image_bytes=pending_jpeg,
+                        image_mime="image/jpeg",
+                        extra_images=extra_imgs,
+                    )
+                pending_crop = None
+            else:
+                act, pt, ot, mpb = call_gemini(
+                    model, api_key, prompt, image_bytes=pending_jpeg, image_mime="image/jpeg"
+                )
             llm_ms += (time.monotonic() - llm_t0) * 1000.0
             prompt_toks += pt
             out_toks += ot
@@ -679,7 +779,47 @@ def run_axp_cu(
                 print(f"  [{mode} step {step}] done", flush=True)
                 break
             args = act.get("args", {})
-            if tool in ("ui_click", "ui_scroll") and last_frame_seq is not None and isinstance(args, dict) and "frame_seq" not in args:
+            if not isinstance(args, dict):
+                args = {}
+            if mode == "axp-cu-visual-sota":
+                args = dict(args)
+                if tool == "screen_crop":
+                    args.setdefault("coord_space", "image")
+                    args.setdefault("grid", True)
+                    if last_frame_seq is not None:
+                        args.setdefault("frame_seq", last_frame_seq)
+                        args.setdefault("allow_recapture", True)
+                elif tool == "ui_click":
+                    args.setdefault("coord_space", "image")
+                    if last_frame_seq is not None:
+                        args.setdefault("frame_seq", last_frame_seq)
+                    args.setdefault("stale_mode", "structural")
+                    args.setdefault("verify_visual", True)
+                    args.setdefault("echo_crop", False)
+                elif tool == "ui_mouse_drag":
+                    args.setdefault("coord_space", "image")
+                    if last_frame_seq is not None:
+                        args.setdefault("frame_seq", last_frame_seq)
+                    args.setdefault("verify_visual", True)
+                elif tool == "ui_scroll":
+                    args.setdefault("coord_space", "image")
+                    if last_frame_seq is not None:
+                        args.setdefault("frame_seq", last_frame_seq)
+                    args.setdefault("stale_mode", "structural")
+                    args.setdefault("verify_visual", True)
+                elif tool == "ui_type":
+                    args.setdefault("mode", "auto")
+                    args.setdefault("verify_visual", True)
+                elif tool in ("ui_hotkey", "ui_key_press"):
+                    args.setdefault("verify_visual", True)
+                if (
+                    args.get("coord_space") == "image"
+                    and last_image_width is not None
+                    and last_image_height is not None
+                ):
+                    args.setdefault("image_width", last_image_width)
+                    args.setdefault("image_height", last_image_height)
+            elif tool in ("ui_click", "ui_scroll") and last_frame_seq is not None and "frame_seq" not in args:
                 args = {**args, "frame_seq": last_frame_seq}
             exec_t0 = time.monotonic()
             try:
@@ -714,14 +854,42 @@ def run_axp_cu(
                     "browser_tabs",
                     "browser_eval",
                 ) else 1600
-                obs_summary = json.dumps(result_obj)[:budget]
+                if mode == "axp-cu-visual-sota" and isinstance(result_obj, dict):
+                    if tool == "screen_crop" and isinstance(result_obj.get("base64"), str):
+                        crop_bytes = base64.b64decode(result_obj["base64"])
+                        crop_mime = str(result_obj.get("mime_type") or "image/png")
+                        crop_meta = {k: v for k, v in result_obj.items() if k != "base64"}
+                        pending_crop = (crop_bytes, crop_mime, crop_meta)
+                        last_visual_diff = None
+                        obs_summary = json.dumps(crop_meta)[:budget]
+                    else:
+                        vd = result_obj.get("visual_diff")
+                        if isinstance(vd, dict):
+                            last_visual_diff = {
+                                "changed_anywhere": vd.get("changed_anywhere"),
+                                "changed_ratio": vd.get("changed_ratio"),
+                                "changed_near_target": vd.get("changed_near_target"),
+                                "settled_ms": vd.get("settled_ms"),
+                            }
+                            compact_res = {k: v for k, v in result_obj.items() if k != "visual_diff"}
+                            compact_res["visual_diff"] = last_visual_diff
+                            obs_summary = json.dumps(compact_res)[:budget]
+                        else:
+                            last_visual_diff = None
+                            obs_summary = json.dumps(result_obj)[:budget]
+                else:
+                    obs_summary = json.dumps(result_obj)[:budget]
             except Exception as e:
+                if mode == "axp-cu-visual-sota":
+                    last_visual_diff = None
                 obs_summary = f"error: {e}"[:1600]
             if "stale_target" in obs_summary:
                 need_jpeg = True
-            if tool in ("ui_click", "ui_type", "ui_hotkey", "ui_scroll"):
+            if tool in ("ui_click", "ui_mouse_drag", "ui_type", "ui_hotkey", "ui_key_press", "ui_scroll"):
                 time.sleep(0.5)
                 need_jpeg = True
+            elif tool == "screen_crop":
+                time.sleep(0.05)
             else:
                 time.sleep(0.15)
             exec_ms += (time.monotonic() - exec_t0) * 1000.0
@@ -774,7 +942,7 @@ def print_summary(results: list[TaskResult]) -> None:
         "\nMode              | Avg Score | Pass (>=1.0) | Agent(s) | Wall(s) | Reset(ms) | Obs(ms) | LLM(ms) | Exec(ms) | Eval(ms) | Other(ms) | Steps/task | 304/task | SkipImg | A11yHit | Tok/task | AXPWire/t  | ModelPay/t | vs Old CU (660s) | vs Skydive (120s)"
     )
     print("-" * 234)
-    mode_order = ["visual-cu", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
+    mode_order = ["visual-cu", "axp-cu-visual-sota", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
     seen = set(mode_order)
     for r in results:
         if r.mode not in seen:
@@ -820,8 +988,11 @@ def main() -> int:
             "axp-cu-streaming",
             "axp-cu-structured",
             "axp-cu-hybrid",
+            "axp-cu-visual-sota",
             "axp-cu",
             "matched",
+            "ablation",
+            "visual-ablation",
             "all",
         ],
         default="all",
@@ -853,8 +1024,10 @@ def main() -> int:
         print("Error: no OSWorld tasks found", file=sys.stderr)
         return 1
 
-    if args.mode == "all":
+    if args.mode in ("all", "ablation"):
         modes = ["visual-cu", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
+    elif args.mode == "visual-ablation":
+        modes = ["visual-cu", "axp-cu-visual-sota"]
     elif args.mode == "matched":
         modes = ["visual-cu", "axp-cu-hybrid"]
     elif args.mode == "axp-cu":
