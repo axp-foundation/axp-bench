@@ -8,6 +8,7 @@ use axp_bench::engine::SquareEngine;
 use axp_bench::llm::{GrounderChoice, LlmBenchConfig, LlmMode, print_llm_table, run_llm_bench};
 use axp_bench::osworld::{OsworldBenchConfig, OsworldMode, print_osworld_table, run_osworld_bench};
 use axp_bench::runner::{BenchMode, ReactiveConfig, run_reactive};
+use axp_bench::tiered::{Tier1Kind, TieredBenchConfig, print_tiered_table, run_tiered};
 use axp_cu_reactive::{OnnxGrounderConfig, OnnxOutputLayout, RemoteGrounderConfig};
 
 #[derive(Debug, Parser)]
@@ -103,6 +104,33 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
+    /// Run tiered System-0 / System-1 / System-2 escalation benchmark
+    Tiered {
+        #[arg(long, value_enum, default_value_t = CliTier1Kind::Local)]
+        tier1: CliTier1Kind,
+        #[arg(long, default_value_t = 60)]
+        steps: usize,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long, default_value_t = 0.65)]
+        min_action_prob: f32,
+        #[arg(long, default_value_t = 0.35)]
+        max_escalate_prob: f32,
+        #[arg(long, default_value = "gemini-4-hydrogen")]
+        model: String,
+        #[arg(long, default_value = "GEMINI_API_KEY")]
+        api_key_env: String,
+        #[arg(long)]
+        base_url: Option<String>,
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        no_thinking: bool,
+        #[arg(long, default_value_t = false)]
+        tier2_llm: bool,
+        #[arg(long)]
+        trajectory_out: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -190,6 +218,23 @@ impl From<CliOsworldMode> for OsworldMode {
             CliOsworldMode::AxpAgent => Self::AxpAgent,
             CliOsworldMode::McpAgent => Self::McpAgent,
             CliOsworldMode::All => Self::All,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliTier1Kind {
+    Local,
+    Gemini,
+    Remote,
+}
+
+impl From<CliTier1Kind> for Tier1Kind {
+    fn from(k: CliTier1Kind) -> Self {
+        match k {
+            CliTier1Kind::Local => Self::Local,
+            CliTier1Kind::Gemini => Self::Gemini,
+            CliTier1Kind::Remote => Self::Remote,
         }
     }
 }
@@ -334,6 +379,52 @@ async fn main() {
                         print_osworld_table(&reports);
                     }
                     Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Commands::Tiered {
+            tier1,
+            steps,
+            seed,
+            min_action_prob,
+            max_escalate_prob,
+            model,
+            api_key_env,
+            base_url,
+            no_thinking,
+            tier2_llm,
+            trajectory_out,
+            json,
+        } => {
+            let cfg = TieredBenchConfig {
+                tier1: tier1.into(),
+                steps,
+                seed,
+                min_action_prob,
+                max_escalate_prob,
+                model,
+                api_key_env,
+                base_url,
+                no_thinking,
+                tier2_llm,
+                trajectory_out,
+                json,
+            };
+            match run_tiered(&cfg).await {
+                Ok(report) => {
+                    if json {
+                        match serde_json::to_string_pretty(&report) {
+                            Ok(rendered) => {
+                                println!("{rendered}");
+                                Ok(())
+                            }
+                            Err(e) => Err(e.into()),
+                        }
+                    } else {
+                        print_tiered_table(&report);
+                        Ok(())
+                    }
                 }
                 Err(e) => Err(e),
             }

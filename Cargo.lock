@@ -273,17 +273,20 @@ dependencies = [
 
 [[package]]
 name = "axp-cu-core"
-version = "0.3.1"
+version = "0.7.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
+ "image",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
 name = "axp-cu-reactive"
-version = "0.3.1"
+version = "0.7.0"
 dependencies = [
  "axp-cu-core",
  "base64 0.22.1",
