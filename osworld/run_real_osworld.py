@@ -481,11 +481,29 @@ def run_axp_cu(
             "tool:ui_hotkey",
             "tool:ui_key_press",
         ]
-    elif mode == "axp-cu-hybrid":
+    elif mode == "axp-cu-default":
         capabilities = ui_caps + [
+            "tool:screen_crop",
+            "tool:ui_key_press",
             "tool:shell_exec",
             "tool:resource_inspect_state",
             "tool:resource_coherent_exec",
+            "tool:window_list",
+            "tool:window_focus",
+            "tool:clipboard_read",
+            "tool:clipboard_write",
+        ]
+    elif mode == "axp-cu-hybrid":
+        capabilities = ui_caps + [
+            "tool:screen_crop",
+            "tool:ui_key_press",
+            "tool:shell_exec",
+            "tool:resource_inspect_state",
+            "tool:resource_coherent_exec",
+            "tool:window_list",
+            "tool:window_focus",
+            "tool:clipboard_read",
+            "tool:clipboard_write",
             "tool:office_inspect_sheet",
             "tool:office_edit_cells",
             "tool:office_inspect_doc",
@@ -504,7 +522,7 @@ def run_axp_cu(
     else:
         capabilities = ui_caps
 
-    use_a11y = mode in ("axp-cu-structured", "axp-cu-hybrid")
+    use_a11y = mode in ("axp-cu-structured", "axp-cu-default", "axp-cu-hybrid")
     always_jpeg = mode in ("axp-cu-streaming", "axp-cu-structured")
 
     try:
@@ -605,6 +623,27 @@ def run_axp_cu(
                 "Check visual_diff (changed_anywhere, changed_ratio, changed_near_target) after each action; "
                 "if a click or scroll missed (changed_anywhere=false or changed_near_target=false), call screen_crop to zoom in and self-correct. "
                 'Verify the final visual state before returning tool="done".'
+            )
+        elif mode == "axp-cu-default":
+            tool_sigs = (
+                "screen_crop(x, y, w, h), ui_click(x, y, button?, double?), ui_type(text, press_enter?), "
+                "ui_hotkey(keys: [str]), ui_scroll(x, y, clicks), ui_key_press(key, hold_ms?), "
+                "shell_exec(command), resource_inspect_state(path), "
+                "resource_coherent_exec(command, path?, readiness_command?, verify_command?), "
+                "window_list(), window_focus(id?, title?), clipboard_read(), clipboard_write(text)"
+            )
+            tool_enum = (
+                '"screen_crop"|"ui_click"|"ui_type"|"ui_hotkey"|"ui_scroll"|"ui_key_press"|'
+                '"shell_exec"|"resource_inspect_state"|"resource_coherent_exec"|'
+                '"window_list"|"window_focus"|"clipboard_read"|"clipboard_write"|"done"'
+            )
+            strategy = (
+                "Default AXP-CU core mode (zero plugins): combine compact AT-SPI lines, JPEG screenshots, "
+                "screen_crop(x, y, w, h) for small targets, window_list/window_focus for app switching, "
+                "resource_inspect_state before mutating files open in desktop apps, and "
+                "resource_coherent_exec(command, path?, readiness_command?, verify_command?) instead of raw pkill/kill. "
+                "Use shell_exec when it solves or verifies the task directly, or GUI actions when interacting with open apps. "
+                'Verify the final state before returning tool="done".'
             )
         elif mode == "axp-cu-hybrid":
             tool_sigs = (
@@ -998,7 +1037,7 @@ def print_summary(results: list[TaskResult]) -> None:
         "\nMode              | Avg Score | Pass (>=1.0) | Agent(s) | Wall(s) | Reset(ms) | Obs(ms) | LLM(ms) | Exec(ms) | Eval(ms) | Other(ms) | Steps/task | 304/task | SkipImg | A11yHit | Tok/task | AXPWire/t  | ModelPay/t | vs Old CU (660s) | vs Skydive (120s)"
     )
     print("-" * 234)
-    mode_order = ["visual-cu", "axp-cu-visual-sota", "axp-cu-streaming", "axp-cu-structured", "axp-cu-hybrid"]
+    mode_order = ["visual-cu", "axp-cu-visual-sota", "axp-cu-streaming", "axp-cu-structured", "axp-cu-default", "axp-cu-hybrid"]
     seen = set(mode_order)
     for r in results:
         if r.mode not in seen:
@@ -1043,10 +1082,12 @@ def main() -> int:
             "visual-cu",
             "axp-cu-streaming",
             "axp-cu-structured",
+            "axp-cu-default",
             "axp-cu-hybrid",
             "axp-cu-visual-sota",
             "axp-cu",
             "matched",
+            "three-way",
             "ablation",
             "visual-ablation",
             "all",
@@ -1086,6 +1127,8 @@ def main() -> int:
         modes = ["visual-cu", "axp-cu-visual-sota"]
     elif args.mode == "matched":
         modes = ["visual-cu", "axp-cu-hybrid"]
+    elif args.mode == "three-way":
+        modes = ["visual-cu", "axp-cu-default", "axp-cu-hybrid"]
     elif args.mode == "axp-cu":
         modes = ["axp-cu-hybrid"]
     else:
