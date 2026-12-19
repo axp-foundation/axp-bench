@@ -2,9 +2,9 @@
 //!
 //! Spawns `axp-browser bench-core --portal <url> --fixture <B01|B02|B03>`,
 //! attaches the child PID to a per-trial Linux cgroup v2 when writable (falling
-//! back honestly to direct `/proc/<pid>/smaps_rollup` polling on a `5 ms`
-//! interval with initial and final snapshots), and parses the stdout JSON
-//! summary emitted by `bench-core`.
+//! back honestly to direct `/proc/<pid>/smaps_rollup` polling on a `1 ms`
+//! interval with initial, stdout-EOF, and final snapshots), and parses the
+//! stdout JSON summary emitted by `bench-core`.
 //!
 //! Because `bench-core` runs as a single-shot CLI invocation without separate
 //! startup and navigation phases, `cold_start_ms == total_ms`.
@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
-use crate::browser::cgroup::{TrialCgroup, discover_writable_cgroup_parent, integrate_mib_seconds};
+use crate::browser::cgroup::{
+    TrialCgroup, discover_writable_cgroup_parent, integrate_mib_seconds_or_peak,
+};
 
 use super::types::{
     AdapterError, BoxFuture, BrowserAdapter, LifecycleTimings, TrialOutcome, TrialRequest,
@@ -26,7 +28,7 @@ use super::types::{
 
 const BYTES_PER_MIB: f64 = 1_048_576.0;
 const KIB_PER_MIB: f64 = 1024.0;
-const SAMPLE_INTERVAL_MS: u64 = 5;
+const SAMPLE_INTERVAL_MS: u64 = 1;
 
 /// JSON summary emitted on stdout by `axp-browser bench-core`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,7 +139,7 @@ impl AxpCoreAdapter {
             cgroup_isolated,
         };
 
-        let stdout_task = guard.take_stdout().map(|mut out| {
+        let mut stdout_task = guard.take_stdout().map(|mut out| {
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let _ = out.read_to_end(&mut buf).await;
@@ -156,6 +158,7 @@ impl AxpCoreAdapter {
         let mut peak_bytes: u64 = 0;
         let mut pss_kib: u64 = 0;
         let mut oom_events: u64 = 0;
+        let mut stdout_bytes: Option<Vec<u8>> = None;
 
         // Initial sample right after spawn so fast sub-50ms runs never miss PSS.
         record_memory_snapshot(
@@ -174,6 +177,8 @@ impl AxpCoreAdapter {
             pid,
             t_total,
             timeout,
+            &mut stdout_task,
+            &mut stdout_bytes,
             &mut mem_samples,
             &mut peak_bytes,
             &mut pss_kib,
@@ -181,29 +186,33 @@ impl AxpCoreAdapter {
         )
         .await;
 
-        let elapsed_ns = u64::try_from(t_total.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let total_elapsed = t_total.elapsed();
+        let total_elapsed_ns = u64::try_from(total_elapsed.as_nanos()).unwrap_or(u64::MAX);
         record_memory_snapshot(
             guard.cgroup.as_ref(),
             guard.cgroup_isolated,
             pid,
-            elapsed_ns,
+            total_elapsed_ns,
             &mut mem_samples,
             &mut peak_bytes,
             &mut pss_kib,
             &mut oom_events,
         );
 
-        let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
-        let mib_seconds = integrate_mib_seconds(&mem_samples);
+        let total_ms = total_elapsed.as_secs_f64() * 1000.0;
         let peak_mib = if guard.cgroup_isolated && peak_bytes > 0 {
             (peak_bytes as f64) / BYTES_PER_MIB
         } else {
             (pss_kib as f64) / KIB_PER_MIB
         };
+        let mib_seconds = integrate_mib_seconds_or_peak(&mem_samples, peak_mib, total_elapsed_ns);
 
         guard.shutdown().await;
 
-        let stdout_bytes = drain_task_bounded(stdout_task).await;
+        let stdout_bytes = match stdout_bytes {
+            Some(bytes) => bytes,
+            None => drain_task_bounded(stdout_task).await,
+        };
         let stderr_bytes = drain_task_bounded(stderr_task).await;
 
         let error = match wait_res {
@@ -314,6 +323,8 @@ async fn wait_with_sampling(
     pid: Option<u32>,
     t_total: Instant,
     timeout: Duration,
+    stdout_task: &mut Option<tokio::task::JoinHandle<Vec<u8>>>,
+    stdout_bytes: &mut Option<Vec<u8>>,
     mem_samples: &mut Vec<(u64, u64)>,
     peak_bytes: &mut u64,
     pss_kib: &mut u64,
@@ -327,8 +338,26 @@ async fn wait_with_sampling(
 
     loop {
         if let Some(child) = guard.child.as_mut() {
+            let wait_stdout = stdout_task.is_some();
             tokio::select! {
                 biased;
+                bytes = join_stdout(stdout_task), if wait_stdout => {
+                    *stdout_task = None;
+                    *stdout_bytes = Some(bytes);
+                    // Capture warm PSS right as stdout hits EOF, before child.wait() reaps the process.
+                    let elapsed_ns =
+                        u64::try_from(t_total.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    record_memory_snapshot(
+                        guard.cgroup.as_ref(),
+                        guard.cgroup_isolated,
+                        pid,
+                        elapsed_ns,
+                        mem_samples,
+                        peak_bytes,
+                        pss_kib,
+                        oom_events,
+                    );
+                }
                 res = child.wait() => {
                     guard.child = None;
                     return res.map_err(AdapterError::Io);
@@ -368,6 +397,13 @@ async fn wait_with_sampling(
         } else {
             return Err(AdapterError::Spawn("child handle missing".to_owned()));
         }
+    }
+}
+
+async fn join_stdout(task: &mut Option<tokio::task::JoinHandle<Vec<u8>>>) -> Vec<u8> {
+    match task.as_mut() {
+        Some(handle) => handle.await.unwrap_or_default(),
+        None => std::future::pending().await,
     }
 }
 

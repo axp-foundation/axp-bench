@@ -286,6 +286,27 @@ pub fn integrate_mib_seconds(samples: &[(u64, u64)]) -> f64 {
     total
 }
 
+/// Computes trapezoidal integrated memory-time in `MiB * seconds`, falling back
+/// to `peak_mib * total_elapsed_s` when fewer than two distinct samples were
+/// captured (for example, fast processes that exit before the second poll tick).
+pub fn integrate_mib_seconds_or_peak(
+    samples: &[(u64, u64)],
+    peak_mib: f64,
+    total_elapsed_ns: u64,
+) -> f64 {
+    if samples.len() >= 2 {
+        let integrated = integrate_mib_seconds(samples);
+        if integrated > 0.0 {
+            return integrated;
+        }
+    }
+    if !samples.is_empty() && peak_mib.is_finite() && peak_mib > 0.0 && total_elapsed_ns > 0 {
+        peak_mib * ((total_elapsed_ns as f64) / 1_000_000_000.0)
+    } else {
+        0.0
+    }
+}
+
 /// Discovers a writable delegated cgroup v2 parent directory for trial sub-cgroups.
 pub fn discover_writable_cgroup_parent() -> Option<PathBuf> {
     let raw = fs::read_to_string("/proc/self/cgroup").ok()?;
@@ -617,5 +638,25 @@ Shared_Clean:      5120 kB
         let integrated = integrate_mib_seconds(&samples);
         assert!(integrated > 0.0);
         assert!((integrated - 0.008).abs() < 1e-12);
+    }
+
+    #[test]
+    fn integrate_mib_seconds_or_peak_uses_single_sample_fallback() {
+        let mib = 1_048_576u64;
+        // Single sample at t=0, peak 12.5 MiB, elapsed 4 ms -> 0.05 MiB*s.
+        let single = [(0, 12 * mib)];
+        let val = integrate_mib_seconds_or_peak(&single, 12.5, 4_000_000);
+        assert!(val > 0.0);
+        assert!((val - 0.05).abs() < 1e-12);
+
+        // Two samples delegate to trapezoidal integration.
+        let pair = [(0, 10 * mib), (2_000_000_000, 20 * mib)];
+        let trap = integrate_mib_seconds_or_peak(&pair, 25.0, 2_000_000_000);
+        assert!((trap - 30.0).abs() < 1e-9);
+
+        // Empty samples, zero peak, or zero elapsed return 0.0.
+        assert_eq!(integrate_mib_seconds_or_peak(&[], 12.5, 4_000_000), 0.0);
+        assert_eq!(integrate_mib_seconds_or_peak(&single, 0.0, 4_000_000), 0.0);
+        assert_eq!(integrate_mib_seconds_or_peak(&single, 12.5, 0), 0.0);
     }
 }
