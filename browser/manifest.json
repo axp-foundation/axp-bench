@@ -95,6 +95,14 @@
       "version_pin": "unpinned",
       "status": "missing",
       "notes": "Compact-reference agent browser tooling baseline; not installed on PATH."
+    },
+    {
+      "id": "axp-browser-core",
+      "name": "AXP Browser Core",
+      "binary": "axp-browser",
+      "version_pin": "unpinned",
+      "status": "available",
+      "notes": "AXP Browser Candidate B (axp-browser-engine-core HTML5/DOM vertical slice, no JS/CSS layout yet)"
     }
   ]
 }

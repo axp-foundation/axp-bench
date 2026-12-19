@@ -5,7 +5,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use axp_bench::adapters::gui::serve_gui;
 use axp_bench::browser::{
-    BrowserManifest, CdpAdapter, RunConfig, probe_environment, run_browser_suite, serve_portal,
+    AxpCoreAdapter, BrowserAdapter, BrowserManifest, CdpAdapter, RunConfig, probe_environment,
+    run_browser_suite, serve_portal,
 };
 use axp_bench::engine::SquareEngine;
 use axp_bench::llm::{GrounderChoice, LlmBenchConfig, LlmMode, print_llm_table, run_llm_bench};
@@ -174,6 +175,8 @@ enum BrowserAction {
         repetitions: Option<usize>,
         #[arg(long)]
         warmups: Option<usize>,
+        #[arg(long)]
+        binary: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -536,8 +539,20 @@ async fn main() {
                 fixtures,
                 repetitions,
                 warmups,
+                binary,
                 out,
-            } => run_browser_action(manifest, baseline, fixtures, repetitions, warmups, out).await,
+            } => {
+                run_browser_action(
+                    manifest,
+                    baseline,
+                    fixtures,
+                    repetitions,
+                    warmups,
+                    binary,
+                    out,
+                )
+                .await
+            }
         },
     };
 
@@ -553,6 +568,7 @@ async fn run_browser_action(
     fixtures: String,
     repetitions: Option<usize>,
     warmups: Option<usize>,
+    binary: Option<PathBuf>,
     out: PathBuf,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = BrowserManifest::load(&manifest)?;
@@ -574,15 +590,18 @@ async fn run_browser_action(
         viewport_width: loaded.policy.viewport_width,
         viewport_height: loaded.policy.viewport_height,
         memory_cap_mib: loaded.policy.memory_cap_mib,
-        binary_path: None,
+        binary_path: binary,
         out_path: out.clone(),
         timeout_ms: 30_000,
     };
-    let adapter = match spec.id.as_str() {
-        "google-chrome" | "chrome-headless-shell" => CdpAdapter::new(&spec.id, &spec.binary),
+    let adapter: Box<dyn BrowserAdapter> = match spec.id.as_str() {
+        "google-chrome" | "chrome-headless-shell" => {
+            Box::new(CdpAdapter::new(&spec.id, &spec.binary))
+        }
+        "axp-browser-core" => Box::new(AxpCoreAdapter::new(&spec.id, &spec.binary)),
         other => return Err(format!("no adapter implemented for baseline '{other}'").into()),
     };
-    let records = run_browser_suite(&cfg, &adapter).await?;
+    let records = run_browser_suite(&cfg, adapter.as_ref()).await?;
     let passed = records.iter().filter(|r| r.passed).count();
     println!(
         "wrote {} records to {} (passed={passed}/{})",

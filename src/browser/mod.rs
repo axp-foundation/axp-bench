@@ -12,8 +12,9 @@ pub mod runner;
 pub mod stats;
 
 pub use adapters::{
-    AdapterError, BoxFuture, BrowserAdapter, CdpAdapter, LifecycleTimings, TrialOutcome,
-    TrialRequest, WireCounters, WsClient, WsEndpoint, build_cdp_request, build_chrome_args,
+    AdapterError, AxpCoreAdapter, AxpCoreSummary, BoxFuture, BrowserAdapter, CdpAdapter,
+    LifecycleTimings, TrialOutcome, TrialRequest, WireCounters, WsClient, WsEndpoint,
+    build_axp_core_args, build_cdp_request, build_chrome_args, parse_axp_core_summary,
     parse_cdp_response, parse_devtools_ws_url, parse_target_ws_url, parse_ws_url,
 };
 pub use cgroup::{
