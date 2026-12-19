@@ -64,7 +64,7 @@ pub enum BaselineStatus {
 /// Deterministic fixture specification inside a browser benchmark manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixtureSpec {
-    /// Fixture identifier (for example `B01`, `B02`, `B03`).
+    /// Fixture identifier (for example `B01`-`B12`).
     pub id: String,
     /// Short human-readable name.
     pub name: String,
@@ -419,5 +419,17 @@ mod tests {
         let mut m = sample_manifest();
         m.policy.repetitions = 0;
         assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn repo_manifest_contains_all_twelve_fixtures() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("browser/manifest.json");
+        let manifest = BrowserManifest::load(&path).unwrap();
+        let ids: HashSet<&str> = manifest.fixtures.iter().map(|f| f.id.as_str()).collect();
+        for expected in [
+            "B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11", "B12",
+        ] {
+            assert!(ids.contains(expected), "missing fixture {expected}");
+        }
     }
 }
