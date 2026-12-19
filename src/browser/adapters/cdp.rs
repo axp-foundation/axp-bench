@@ -58,6 +58,8 @@ pub fn build_chrome_args(user_data_dir: &Path, width: u32, height: u32) -> Vec<S
         "--disable-sync".to_owned(),
         "--disable-default-apps".to_owned(),
         "--disable-breakpad".to_owned(),
+        "--password-store=basic".to_owned(),
+        "--use-mock-keychain".to_owned(),
         format!("--window-size={width},{height}"),
         format!("--user-data-dir={}", user_data_dir.display()),
         "about:blank".to_owned(),
@@ -161,6 +163,7 @@ impl CdpAdapter {
 
         let child = Command::new(binary)
             .args(&args)
+            .env("DBUS_SESSION_BUS_ADDRESS", "/dev/null")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
