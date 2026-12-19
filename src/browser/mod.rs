@@ -4,11 +4,18 @@
 //! manifests, Linux cgroup v2 and `smaps_rollup` accounting, paired-repetition
 //! statistics, and environment probing.
 
+pub mod adapters;
 pub mod cgroup;
 pub mod manifest;
 pub mod portal;
+pub mod runner;
 pub mod stats;
 
+pub use adapters::{
+    AdapterError, BoxFuture, BrowserAdapter, CdpAdapter, LifecycleTimings, TrialOutcome,
+    TrialRequest, WireCounters, WsClient, WsEndpoint, build_cdp_request, build_chrome_args,
+    parse_cdp_response, parse_devtools_ws_url, parse_target_ws_url, parse_ws_url,
+};
 pub use cgroup::{
     CgroupError, CpuStat, MemoryEvents, MemorySample, ProcessTreePss, SmapsRollup, TrialAccounting,
     TrialCgroup, discover_writable_cgroup_parent, integrate_mib_seconds, parse_cpu_stat,
@@ -24,6 +31,7 @@ pub use portal::{
     FixtureVerdict, ImeEvent, OracleReport, PortalError, PortalState, ResetResponse, portal_router,
     serve_portal,
 };
+pub use runner::{RunConfig, RunnerError, TrialRecord, run_browser_suite};
 pub use stats::{
     ConfidenceInterval, SplitMix64, SummaryStats, bootstrap_ci, exclude_warmups, mean, median, p95,
     percentile, shuffle_paired, summarize, tasks_per_gib_hour,

@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use axp_bench::adapters::gui::serve_gui;
-use axp_bench::browser::{BrowserManifest, probe_environment, serve_portal};
+use axp_bench::browser::{
+    BrowserManifest, CdpAdapter, RunConfig, probe_environment, run_browser_suite, serve_portal,
+};
 use axp_bench::engine::SquareEngine;
 use axp_bench::llm::{GrounderChoice, LlmBenchConfig, LlmMode, print_llm_table, run_llm_bench};
 use axp_bench::osworld::{OsworldBenchConfig, OsworldMode, print_osworld_table, run_osworld_bench};
@@ -159,6 +161,21 @@ enum BrowserAction {
         manifest: PathBuf,
         #[arg(long, default_value_t = false)]
         json: bool,
+    },
+    /// Run a browser benchmark baseline against the local supplier portal
+    Run {
+        #[arg(long, default_value = "browser/manifest.json")]
+        manifest: PathBuf,
+        #[arg(long)]
+        baseline: String,
+        #[arg(long, default_value = "B01,B02,B03")]
+        fixtures: String,
+        #[arg(long)]
+        repetitions: Option<usize>,
+        #[arg(long)]
+        warmups: Option<usize>,
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -513,6 +530,14 @@ async fn main() {
                 }
                 Err(e) => Err(Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
             },
+            BrowserAction::Run {
+                manifest,
+                baseline,
+                fixtures,
+                repetitions,
+                warmups,
+                out,
+            } => run_browser_action(manifest, baseline, fixtures, repetitions, warmups, out).await,
         },
     };
 
@@ -520,4 +545,50 @@ async fn main() {
         eprintln!("Error: {e}");
         std::process::exit(1);
     }
+}
+
+async fn run_browser_action(
+    manifest: PathBuf,
+    baseline: String,
+    fixtures: String,
+    repetitions: Option<usize>,
+    warmups: Option<usize>,
+    out: PathBuf,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let loaded = BrowserManifest::load(&manifest)?;
+    let Some(spec) = loaded.baselines.iter().find(|b| b.id == baseline) else {
+        return Err(format!("baseline '{baseline}' not found in {}", manifest.display()).into());
+    };
+    let fixture_list: Vec<String> = fixtures
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let cfg = RunConfig {
+        baseline: spec.id.clone(),
+        fixtures: fixture_list,
+        repetitions: repetitions.unwrap_or(loaded.policy.repetitions),
+        warmups: warmups.unwrap_or(loaded.policy.warmups),
+        seed: loaded.policy.seed,
+        viewport_width: loaded.policy.viewport_width,
+        viewport_height: loaded.policy.viewport_height,
+        memory_cap_mib: loaded.policy.memory_cap_mib,
+        binary_path: None,
+        out_path: out.clone(),
+        timeout_ms: 30_000,
+    };
+    let adapter = match spec.id.as_str() {
+        "google-chrome" | "chrome-headless-shell" => CdpAdapter::new(&spec.id, &spec.binary),
+        other => return Err(format!("no adapter implemented for baseline '{other}'").into()),
+    };
+    let records = run_browser_suite(&cfg, &adapter).await?;
+    let passed = records.iter().filter(|r| r.passed).count();
+    println!(
+        "wrote {} records to {} (passed={passed}/{})",
+        records.len(),
+        out.display(),
+        records.len()
+    );
+    Ok(())
 }

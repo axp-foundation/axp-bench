@@ -69,12 +69,29 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     rows: list[dict[str, Any]] = []
     for (baseline, fixture), items in sorted(groups.items()):
-        durations = sorted(float(r.get("wall_ms", 0.0)) for r in items)
-        mem_vals = sorted(float(r.get("integrated_mib_s", 0.0)) for r in items)
+        durations = sorted(float(r.get("total_ms", r.get("wall_ms", 0.0))) for r in items)
+        mem_vals = sorted(
+            float(r.get("mib_seconds", r.get("integrated_mib_s", 0.0))) for r in items
+        )
         total_mem = sum(mem_vals)
         pass_count = sum(1 for r in items if bool(r.get("passed", False)))
-        oom_count = sum(1 for r in items if bool(r.get("oom_killed", False)))
+        unsupported_count = sum(1 for r in items if not bool(r.get("supported", True)))
+        supported_count = len(items) - unsupported_count
+        supported_pass_count = sum(
+            1
+            for r in items
+            if bool(r.get("supported", True)) and bool(r.get("passed", False))
+        )
+        oom_count = sum(
+            1
+            for r in items
+            if bool(r.get("oom_killed", False)) or int(r.get("oom_events", 0)) > 0
+        )
         n = len(items)
+        overall_pass_rate = round(pass_count / n, 4) if n else 0.0
+        supported_pass_rate = (
+            round(supported_pass_count / supported_count, 4) if supported_count else None
+        )
         mean_ms = sum(durations) / n if n else 0.0
         ci_lo, ci_hi = bootstrap_ci95(durations)
         tasks_per_gib_h = (
@@ -86,7 +103,10 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "fixture": fixture,
                 "n": n,
                 "pass_count": pass_count,
-                "pass_rate": round(pass_count / n, 4) if n else 0.0,
+                "unsupported_count": unsupported_count,
+                "overall_pass_rate": overall_pass_rate,
+                "supported_pass_rate": supported_pass_rate,
+                "pass_rate": overall_pass_rate,
                 "mean_ms": round(mean_ms, 3),
                 "median_ms": round(percentile_sorted(durations, 0.5), 3),
                 "p95_ms": round(percentile_sorted(durations, 0.95), 3),
@@ -106,13 +126,19 @@ def render_markdown(rows: list[dict[str, Any]]) -> str:
     lines = [
         "# Browser Benchmark Summary",
         "",
-        "| Baseline | Fixture | n | Pass Rate | Median ms | p95 ms | 95% CI ms | Median MiB*s | Tasks/GiB-h | OOM |",
-        "| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |",
+        "| Baseline | Fixture | n | Unsupported | Overall Pass | Supported Pass | Median ms | p95 ms | 95% CI ms | Median MiB*s | Tasks/GiB-h | OOM |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |",
     ]
     for r in rows:
         tpg = f"{r['tasks_per_gib_hour']:.2f}" if r["tasks_per_gib_hour"] is not None else "n/a"
+        spr = (
+            f"{r['supported_pass_rate']:.2%}"
+            if r["supported_pass_rate"] is not None
+            else "n/a"
+        )
         lines.append(
-            f"| {r['baseline']} | {r['fixture']} | {r['n']} | {r['pass_rate']:.2%} "
+            f"| {r['baseline']} | {r['fixture']} | {r['n']} | {r['unsupported_count']} "
+            f"| {r['overall_pass_rate']:.2%} | {spr} "
             f"| {r['median_ms']:.3f} | {r['p95_ms']:.3f} "
             f"| [{r['ci95_low_ms']:.3f}, {r['ci95_high_ms']:.3f}] "
             f"| {r['median_integrated_mib_s']:.4f} | {tpg} | {r['oom_count']} |"

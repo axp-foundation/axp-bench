@@ -49,6 +49,14 @@
   ],
   "baselines": [
     {
+      "id": "google-chrome",
+      "name": "Google Chrome",
+      "binary": "google-chrome",
+      "version_pin": "unpinned",
+      "status": "available",
+      "notes": "Google Chrome --headless=new (distinct from chrome-headless-shell)."
+    },
+    {
       "id": "chrome-headless-shell",
       "name": "Chrome Headless Shell",
       "binary": "chrome-headless-shell",
