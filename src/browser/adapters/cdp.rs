@@ -6,7 +6,6 @@
 //! direct `/proc/<pid>/smaps_rollup` sampling), and runs deterministic `B01`-`B03`
 //! fixture scripts over CDP.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -16,14 +15,12 @@ use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::browser::cgroup::{
-    TrialCgroup, discover_writable_cgroup_parent, integrate_mib_seconds, parse_smaps_rollup,
-};
+use crate::browser::cgroup::{TrialCgroup, discover_writable_cgroup_parent, integrate_mib_seconds};
 use crate::browser::portal::{B01_TARGET_SKU, B02_TARGET_RECORD_ID};
 
 use super::types::{
     AdapterError, BoxFuture, BrowserAdapter, LifecycleTimings, TrialOutcome, TrialRequest,
-    WireCounters,
+    WireCounters, record_memory_snapshot,
 };
 use super::ws::{WsClient, parse_ws_url};
 
@@ -201,7 +198,8 @@ impl CdpAdapter {
         let mut oom_events: u64 = 0;
 
         record_memory_snapshot(
-            &guard,
+            guard.cgroup.as_ref(),
+            guard.cgroup_isolated,
             pid,
             0,
             &mut mem_samples,
@@ -249,7 +247,8 @@ impl CdpAdapter {
                     _ = sampler.tick() => {
                         let elapsed_ms = t_total.elapsed().as_millis() as u64;
                         record_memory_snapshot(
-                            &guard,
+                            guard.cgroup.as_ref(),
+                            guard.cgroup_isolated,
                             pid,
                             elapsed_ms,
                             &mut mem_samples,
@@ -263,7 +262,8 @@ impl CdpAdapter {
         };
         let elapsed_ms = t_total.elapsed().as_millis() as u64;
         record_memory_snapshot(
-            &guard,
+            guard.cgroup.as_ref(),
+            guard.cgroup_isolated,
             pid,
             elapsed_ms,
             &mut mem_samples,
@@ -444,43 +444,6 @@ async fn open_new_target(
         )));
     }
     parse_target_ws_url(&body)
-}
-
-fn record_memory_snapshot(
-    guard: &ChromeProcessGuard,
-    pid: Option<u32>,
-    timestamp_ms: u64,
-    samples: &mut Vec<(u64, u64)>,
-    peak_bytes: &mut u64,
-    pss_kib: &mut u64,
-    oom_events: &mut u64,
-) {
-    if guard.cgroup_isolated
-        && let Some(ref cg) = guard.cgroup
-    {
-        if let Ok(sample) = cg.sample(timestamp_ms) {
-            samples.push((timestamp_ms, sample.current_bytes));
-            *peak_bytes = (*peak_bytes)
-                .max(sample.peak_bytes)
-                .max(sample.current_bytes);
-            *oom_events =
-                (*oom_events).max(sample.events.oom.saturating_add(sample.events.oom_kill));
-        }
-        if let Ok(tree) = cg.sample_process_tree_pss() {
-            *pss_kib = (*pss_kib).max(tree.total_pss_kib);
-        }
-        return;
-    }
-
-    if let Some(p) = pid
-        && let Ok(content) = fs::read_to_string(format!("/proc/{p}/smaps_rollup"))
-        && let Ok(rollup) = parse_smaps_rollup(&content)
-    {
-        *pss_kib = (*pss_kib).max(rollup.pss_kib);
-        let pss_bytes = rollup.pss_kib.saturating_mul(1024);
-        samples.push((timestamp_ms, pss_bytes));
-        *peak_bytes = (*peak_bytes).max(pss_bytes);
-    }
 }
 
 struct CdpSession {

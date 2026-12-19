@@ -2,13 +2,14 @@
 
 use std::error::Error;
 use std::fmt;
+use std::fs;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
 
-use crate::browser::cgroup::CgroupError;
+use crate::browser::cgroup::{CgroupError, TrialCgroup, parse_smaps_rollup};
 
 /// Boxed `Send` future used by [`BrowserAdapter`] without requiring `async-trait`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -189,4 +190,42 @@ pub trait BrowserAdapter: Send + Sync {
         &'a self,
         req: &'a TrialRequest,
     ) -> BoxFuture<'a, Result<TrialOutcome, AdapterError>>;
+}
+
+/// Records one memory snapshot from the trial cgroup or `/proc/<pid>/smaps_rollup`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_memory_snapshot(
+    cgroup: Option<&TrialCgroup>,
+    cgroup_isolated: bool,
+    pid: Option<u32>,
+    timestamp_ms: u64,
+    samples: &mut Vec<(u64, u64)>,
+    peak_bytes: &mut u64,
+    pss_kib: &mut u64,
+    oom_events: &mut u64,
+) {
+    if cgroup_isolated && let Some(cg) = cgroup {
+        if let Ok(sample) = cg.sample(timestamp_ms) {
+            samples.push((timestamp_ms, sample.current_bytes));
+            *peak_bytes = (*peak_bytes)
+                .max(sample.peak_bytes)
+                .max(sample.current_bytes);
+            *oom_events =
+                (*oom_events).max(sample.events.oom.saturating_add(sample.events.oom_kill));
+        }
+        if let Ok(tree) = cg.sample_process_tree_pss() {
+            *pss_kib = (*pss_kib).max(tree.total_pss_kib);
+        }
+        return;
+    }
+
+    if let Some(p) = pid
+        && let Ok(content) = fs::read_to_string(format!("/proc/{p}/smaps_rollup"))
+        && let Ok(rollup) = parse_smaps_rollup(&content)
+    {
+        *pss_kib = (*pss_kib).max(rollup.pss_kib);
+        let pss_bytes = rollup.pss_kib.saturating_mul(1024);
+        samples.push((timestamp_ms, pss_bytes));
+        *peak_bytes = (*peak_bytes).max(pss_bytes);
+    }
 }
