@@ -179,6 +179,9 @@ enum BrowserAction {
         binary: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
+        /// Fail closed if any trial runs without cgroup v2 isolation
+        #[arg(long, default_value_t = false)]
+        require_cgroup: bool,
     },
 }
 
@@ -541,8 +544,9 @@ async fn main() {
                 warmups,
                 binary,
                 out,
+                require_cgroup,
             } => {
-                run_browser_action(
+                run_browser_action(BrowserRunArgs {
                     manifest,
                     baseline,
                     fixtures,
@@ -550,7 +554,8 @@ async fn main() {
                     warmups,
                     binary,
                     out,
-                )
+                    require_cgroup,
+                })
                 .await
             }
         },
@@ -562,7 +567,7 @@ async fn main() {
     }
 }
 
-async fn run_browser_action(
+struct BrowserRunArgs {
     manifest: PathBuf,
     baseline: String,
     fixtures: String,
@@ -570,12 +575,23 @@ async fn run_browser_action(
     warmups: Option<usize>,
     binary: Option<PathBuf>,
     out: PathBuf,
+    require_cgroup: bool,
+}
+
+async fn run_browser_action(
+    args: BrowserRunArgs,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let loaded = BrowserManifest::load(&manifest)?;
-    let Some(spec) = loaded.baselines.iter().find(|b| b.id == baseline) else {
-        return Err(format!("baseline '{baseline}' not found in {}", manifest.display()).into());
+    let loaded = BrowserManifest::load(&args.manifest)?;
+    let Some(spec) = loaded.baselines.iter().find(|b| b.id == args.baseline) else {
+        return Err(format!(
+            "baseline '{}' not found in {}",
+            args.baseline,
+            args.manifest.display()
+        )
+        .into());
     };
-    let fixture_list: Vec<String> = fixtures
+    let fixture_list: Vec<String> = args
+        .fixtures
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -584,16 +600,16 @@ async fn run_browser_action(
     let cfg = RunConfig {
         baseline: spec.id.clone(),
         fixtures: fixture_list,
-        repetitions: repetitions.unwrap_or(loaded.policy.repetitions),
-        warmups: warmups.unwrap_or(loaded.policy.warmups),
+        repetitions: args.repetitions.unwrap_or(loaded.policy.repetitions),
+        warmups: args.warmups.unwrap_or(loaded.policy.warmups),
         seed: loaded.policy.seed,
         viewport_width: loaded.policy.viewport_width,
         viewport_height: loaded.policy.viewport_height,
         memory_cap_mib: loaded.policy.memory_cap_mib,
-        binary_path: binary,
-        out_path: out.clone(),
+        binary_path: args.binary,
+        out_path: args.out.clone(),
         timeout_ms: 30_000,
-        require_cgroup: false,
+        require_cgroup: args.require_cgroup,
     };
     let adapter: Box<dyn BrowserAdapter> = match spec.id.as_str() {
         "google-chrome" | "chrome-headless-shell" => {
@@ -607,7 +623,7 @@ async fn run_browser_action(
     println!(
         "wrote {} records to {} (passed={passed}/{})",
         records.len(),
-        out.display(),
+        args.out.display(),
         records.len()
     );
     Ok(())
