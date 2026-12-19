@@ -91,7 +91,8 @@ impl AxpCoreAdapter {
 
     async fn execute_trial(&self, req: &TrialRequest) -> Result<TrialOutcome, AdapterError> {
         match req.fixture.as_str() {
-            "B01" | "B02" | "B03" => {}
+            "B01" | "B02" | "B03" | "B04" | "B05" | "B06" | "B07" | "B08" | "B09" | "B10"
+            | "B11" | "B12" => {}
             other => {
                 return Err(AdapterError::Unsupported(format!(
                     "fixture '{other}' is not supported by AxpCoreAdapter"
