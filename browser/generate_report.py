@@ -94,8 +94,16 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         mean_ms = sum(durations) / n if n else 0.0
         ci_lo, ci_hi = bootstrap_ci95(durations)
+        passed_mem_vals = [
+            float(r.get("mib_seconds", r.get("integrated_mib_s", 0.0)))
+            for r in items
+            if bool(r.get("passed", False))
+        ]
+        all_passed_have_mem = all(m > 0.0 for m in passed_mem_vals)
         tasks_per_gib_h = (
-            pass_count / (total_mem / MIB_SECONDS_PER_GIB_HOUR) if total_mem > 0.0 else None
+            pass_count / (total_mem / MIB_SECONDS_PER_GIB_HOUR)
+            if total_mem > 0.0 and all_passed_have_mem
+            else None
         )
         rows.append(
             {
