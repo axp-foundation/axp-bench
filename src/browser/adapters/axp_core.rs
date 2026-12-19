@@ -2,7 +2,7 @@
 //!
 //! Spawns `axp-browser bench-core --portal <url> --fixture <B01|B02|B03>`,
 //! attaches the child PID to a per-trial Linux cgroup v2 when writable (falling
-//! back honestly to direct `/proc/<pid>/smaps_rollup` polling on a `1 ms`
+//! back honestly to direct `/proc/<pid>/smaps_rollup` polling on a `5 ms`
 //! interval with initial, stdout-EOF, and final snapshots), and parses the
 //! stdout JSON summary emitted by `bench-core`.
 //!
@@ -28,7 +28,8 @@ use super::types::{
 
 const BYTES_PER_MIB: f64 = 1_048_576.0;
 const KIB_PER_MIB: f64 = 1024.0;
-const SAMPLE_INTERVAL_MS: u64 = 1;
+const INITIAL_SAMPLE_DELAY_MS: u64 = 1;
+const SAMPLE_INTERVAL_MS: u64 = 5;
 
 /// JSON summary emitted on stdout by `axp-browser bench-core`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,9 +331,11 @@ async fn wait_with_sampling(
     pss_kib: &mut u64,
     oom_events: &mut u64,
 ) -> Result<std::process::ExitStatus, AdapterError> {
-    let mut sampler = tokio::time::interval(Duration::from_millis(SAMPLE_INTERVAL_MS));
+    let mut sampler = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_millis(INITIAL_SAMPLE_DELAY_MS),
+        Duration::from_millis(SAMPLE_INTERVAL_MS),
+    );
     sampler.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    sampler.tick().await;
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
 
