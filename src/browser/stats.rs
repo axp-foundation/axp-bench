@@ -132,6 +132,28 @@ pub fn bootstrap_ci(
     Some(ConfidenceInterval { lower, upper })
 }
 
+/// Computes a deterministic 95% percentile bootstrap confidence interval for
+/// the mean paired difference `(baseline_a[i] - baseline_b[i])`.
+///
+/// Returns `None` when either slice is empty, slice lengths differ, or
+/// `resamples == 0`.
+pub fn paired_bootstrap_ci(
+    baseline_a: &[f64],
+    baseline_b: &[f64],
+    resamples: usize,
+    seed: u64,
+) -> Option<ConfidenceInterval> {
+    if baseline_a.is_empty() || baseline_a.len() != baseline_b.len() || resamples == 0 {
+        return None;
+    }
+    let diffs: Vec<f64> = baseline_a
+        .iter()
+        .zip(baseline_b.iter())
+        .map(|(a, b)| a - b)
+        .collect();
+    bootstrap_ci(&diffs, resamples, seed, 0.95)
+}
+
 /// Computes completed tasks per `GiB * hour` from integrated memory-time (`MiB * s`).
 ///
 /// Returns `None` when `integrated_mib_seconds` is non-positive or non-finite.
@@ -218,6 +240,32 @@ mod tests {
         assert_eq!(ci1, ci2);
         let m = mean(&vals).unwrap();
         assert!(ci1.lower <= m && m <= ci1.upper);
+    }
+
+    #[test]
+    fn paired_bootstrap_ci_exact_and_rejects_invalid_inputs() {
+        // Constant paired difference of +5.0 must yield a degenerate [5.0, 5.0] CI.
+        let a_const = [15.0, 25.0, 35.0, 45.0];
+        let b_const = [10.0, 20.0, 30.0, 40.0];
+        let exact = paired_bootstrap_ci(&a_const, &b_const, 500, 123).unwrap();
+        assert!((exact.lower - 5.0).abs() < 1e-12);
+        assert!((exact.upper - 5.0).abs() < 1e-12);
+
+        // Non-constant paired differences must match bootstrap_ci on (a[i] - b[i]).
+        let a = [12.0, 24.0, 31.0, 48.0, 55.0];
+        let b = [10.0, 20.0, 30.0, 40.0, 50.0];
+        let diffs = [2.0, 4.0, 1.0, 8.0, 5.0];
+        let ci1 = paired_bootstrap_ci(&a, &b, 1000, 77).unwrap();
+        let ci2 = paired_bootstrap_ci(&a, &b, 1000, 77).unwrap();
+        assert_eq!(ci1, ci2);
+        assert_eq!(ci1, bootstrap_ci(&diffs, 1000, 77, 0.95).unwrap());
+        let mean_diff = mean(&diffs).unwrap();
+        assert!(ci1.lower <= mean_diff && mean_diff <= ci1.upper);
+
+        // Mismatched lengths, empty slices, and zero resamples return None.
+        assert_eq!(paired_bootstrap_ci(&[1.0, 2.0], &[1.0], 500, 7), None);
+        assert_eq!(paired_bootstrap_ci(&[], &[], 500, 7), None);
+        assert_eq!(paired_bootstrap_ci(&a, &b, 0, 7), None);
     }
 
     #[test]

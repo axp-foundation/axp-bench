@@ -198,15 +198,15 @@ pub(super) fn record_memory_snapshot(
     cgroup: Option<&TrialCgroup>,
     cgroup_isolated: bool,
     pid: Option<u32>,
-    timestamp_ms: u64,
+    elapsed_ns: u64,
     samples: &mut Vec<(u64, u64)>,
     peak_bytes: &mut u64,
     pss_kib: &mut u64,
     oom_events: &mut u64,
 ) {
     if cgroup_isolated && let Some(cg) = cgroup {
-        if let Ok(sample) = cg.sample(timestamp_ms) {
-            samples.push((timestamp_ms, sample.current_bytes));
+        if let Ok(sample) = cg.sample(elapsed_ns) {
+            samples.push((elapsed_ns, sample.current_bytes));
             *peak_bytes = (*peak_bytes)
                 .max(sample.peak_bytes)
                 .max(sample.current_bytes);
@@ -225,7 +225,7 @@ pub(super) fn record_memory_snapshot(
     {
         *pss_kib = (*pss_kib).max(rollup.pss_kib);
         let pss_bytes = rollup.pss_kib.saturating_mul(1024);
-        samples.push((timestamp_ms, pss_bytes));
+        samples.push((elapsed_ns, pss_bytes));
         *peak_bytes = (*peak_bytes).max(pss_bytes);
     }
 }

@@ -40,5 +40,5 @@ pub use portal::{
 pub use runner::{RunConfig, RunnerError, TrialRecord, run_browser_suite};
 pub use stats::{
     ConfidenceInterval, SplitMix64, SummaryStats, bootstrap_ci, exclude_warmups, mean, median, p95,
-    percentile, shuffle_paired, summarize, tasks_per_gib_hour,
+    paired_bootstrap_ci, percentile, shuffle_paired, summarize, tasks_per_gib_hour,
 };

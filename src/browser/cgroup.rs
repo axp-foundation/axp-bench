@@ -107,8 +107,11 @@ pub struct MemoryEvents {
 /// Point-in-time cgroup v2 resource sample.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MemorySample {
-    /// Sample timestamp in milliseconds relative to trial start.
-    pub timestamp_ms: u64,
+    /// Sample timestamp in nanoseconds relative to trial start.
+    pub elapsed_ns: u64,
+    /// Sample timestamp in whole milliseconds relative to trial start.
+    #[serde(default)]
+    pub elapsed_ms: u64,
     /// Value of `memory.current` in bytes.
     pub current_bytes: u64,
     /// Value of `memory.peak` in bytes (falls back to `current_bytes` if unavailable).
@@ -264,7 +267,7 @@ pub fn parse_psi_some_avg10(content: &str) -> Option<f64> {
     None
 }
 
-/// Computes trapezoidal integrated memory-time in `MiB * seconds` from `(timestamp_ms, bytes)` pairs.
+/// Computes trapezoidal integrated memory-time in `MiB * seconds` from `(elapsed_ns, bytes)` pairs.
 pub fn integrate_mib_seconds(samples: &[(u64, u64)]) -> f64 {
     if samples.len() < 2 {
         return 0.0;
@@ -276,7 +279,7 @@ pub fn integrate_mib_seconds(samples: &[(u64, u64)]) -> f64 {
         if t1 <= t0 {
             continue;
         }
-        let dt_secs = ((t1 - t0) as f64) / 1000.0;
+        let dt_secs = ((t1 - t0) as f64) / 1e9;
         let avg_mib = ((b0 as f64) + (b1 as f64)) * 0.5 / BYTES_PER_MIB;
         total += avg_mib * dt_secs;
     }
@@ -368,7 +371,7 @@ impl TrialCgroup {
     }
 
     /// Reads a point-in-time resource sample from the trial cgroup control files.
-    pub fn sample(&self, timestamp_ms: u64) -> Result<MemorySample, CgroupError> {
+    pub fn sample(&self, elapsed_ns: u64) -> Result<MemorySample, CgroupError> {
         let current_bytes = self.read_u64("memory.current")?;
         let peak_bytes = self.read_u64("memory.peak").unwrap_or(current_bytes);
         let (anon_bytes, file_bytes, kernel_bytes, slab_bytes) = self
@@ -394,7 +397,8 @@ impl TrialCgroup {
             .and_then(|c| parse_psi_some_avg10(&c));
 
         Ok(MemorySample {
-            timestamp_ms,
+            elapsed_ns,
+            elapsed_ms: elapsed_ns / 1_000_000,
             current_bytes,
             peak_bytes,
             anon_bytes,
@@ -593,10 +597,25 @@ Shared_Clean:      5120 kB
         // Trap 2: avg 20 MiB * 2s = 40 MiB-s
         // Total = 70 MiB-s
         let mib = 1_048_576u64;
-        let samples = [(0, 10 * mib), (2000, 20 * mib), (4000, 20 * mib)];
+        let samples = [
+            (0, 10 * mib),
+            (2_000_000_000, 20 * mib),
+            (4_000_000_000, 20 * mib),
+        ];
         let integrated = integrate_mib_seconds(&samples);
         assert!((integrated - 70.0).abs() < 1e-9);
         assert_eq!(integrate_mib_seconds(&[]), 0.0);
         assert_eq!(integrate_mib_seconds(&[(0, mib)]), 0.0);
+    }
+
+    #[test]
+    fn integrate_mib_seconds_sub_millisecond_nonzero() {
+        // 0 ns -> 16 MiB, 500_000 ns (0.5 ms) -> 16 MiB
+        // Expected: 16 MiB * 0.0005 s = 0.008 MiB-s
+        let mib = 1_048_576u64;
+        let samples = [(0, 16 * mib), (500_000, 16 * mib)];
+        let integrated = integrate_mib_seconds(&samples);
+        assert!(integrated > 0.0);
+        assert!((integrated - 0.008).abs() < 1e-12);
     }
 }

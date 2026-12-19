@@ -42,6 +42,8 @@ pub struct RunConfig {
     pub out_path: PathBuf,
     /// Per-trial timeout in milliseconds.
     pub timeout_ms: u64,
+    /// When true, fail closed if a trial does not run inside an isolated cgroup v2.
+    pub require_cgroup: bool,
 }
 
 /// Flat JSONL trial record emitted by [`run_browser_suite`].
@@ -94,6 +96,8 @@ pub enum RunnerError {
     Config(String),
     /// Unexpected portal HTTP status code.
     PortalStatus { endpoint: String, status: u16 },
+    /// Trial ran without cgroup v2 isolation when `require_cgroup` was enabled.
+    CgroupRequired { baseline: String, fixture: String },
 }
 
 impl fmt::Display for RunnerError {
@@ -106,6 +110,10 @@ impl fmt::Display for RunnerError {
             Self::PortalStatus { endpoint, status } => {
                 write!(f, "portal {endpoint} returned unexpected HTTP {status}")
             }
+            Self::CgroupRequired { baseline, fixture } => write!(
+                f,
+                "cgroup v2 isolation required for {baseline}/{fixture} but trial ran unisolated"
+            ),
         }
     }
 }
@@ -116,7 +124,7 @@ impl Error for RunnerError {
             Self::Io(err) => Some(err),
             Self::Http(err) => Some(err),
             Self::Json(err) => Some(err),
-            Self::Config(_) | Self::PortalStatus { .. } => None,
+            Self::Config(_) | Self::PortalStatus { .. } | Self::CgroupRequired { .. } => None,
         }
     }
 }
@@ -244,10 +252,18 @@ async fn run_schedule(
         let oracle_reason = verdict.map(|v| v.reason.clone());
 
         let record = build_trial_record(cfg, item, adapter_res, oracle_passed, oracle_reason);
+        let cgroup_isolated = record.cgroup_isolated;
         let line = serde_json::to_string(&record)?;
         writeln!(writer, "{line}")?;
         writer.flush()?;
         records.push(record);
+
+        if cfg.require_cgroup && !cgroup_isolated {
+            return Err(RunnerError::CgroupRequired {
+                baseline: cfg.baseline.clone(),
+                fixture: item.fixture.clone(),
+            });
+        }
     }
     Ok(())
 }
@@ -288,8 +304,17 @@ fn build_trial_record(
 ) -> TrialRecord {
     match adapter_res {
         Ok(outcome) => {
-            let passed = outcome.supported && outcome.error.is_none() && oracle_passed;
-            let error = outcome.error.or(if !passed { oracle_reason } else { None });
+            let cgroup_ok = !cfg.require_cgroup || outcome.cgroup_isolated;
+            let passed = outcome.supported && outcome.error.is_none() && oracle_passed && cgroup_ok;
+            let error = outcome.error.or_else(|| {
+                if !cgroup_ok {
+                    Some("cgroup v2 isolation required but trial ran unisolated".to_owned())
+                } else if !passed {
+                    oracle_reason
+                } else {
+                    None
+                }
+            });
             TrialRecord {
                 baseline: cfg.baseline.clone(),
                 fixture: item.fixture.clone(),
@@ -486,6 +511,7 @@ mod tests {
             binary_path: None,
             out_path: out_path.clone(),
             timeout_ms: 5_000,
+            require_cgroup: false,
         };
 
         let records = run_browser_suite(&cfg, &MockPortalAdapter).await.unwrap();
@@ -504,5 +530,40 @@ mod tests {
             .map(|line| serde_json::from_str::<TrialRecord>(line).unwrap())
             .collect();
         assert_eq!(parsed, records);
+    }
+
+    #[tokio::test]
+    async fn run_browser_suite_fails_closed_when_require_cgroup_unmet() {
+        let tmp = TempDir::new().unwrap();
+        let out_path = tmp.path().join("results").join("cgroup_fail.jsonl");
+        let cfg = RunConfig {
+            baseline: "mock-adapter".to_owned(),
+            fixtures: vec!["B01".to_owned()],
+            repetitions: 1,
+            warmups: 0,
+            seed: 42,
+            viewport_width: 1280,
+            viewport_height: 720,
+            memory_cap_mib: 2048,
+            binary_path: None,
+            out_path: out_path.clone(),
+            timeout_ms: 5_000,
+            require_cgroup: true,
+        };
+
+        let err = run_browser_suite(&cfg, &MockPortalAdapter)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RunnerError::CgroupRequired { .. }));
+
+        let raw = fs::read_to_string(&out_path).unwrap();
+        let records: Vec<TrialRecord> = raw
+            .lines()
+            .map(|line| serde_json::from_str::<TrialRecord>(line).unwrap())
+            .collect();
+        assert_eq!(records.len(), 1);
+        assert!(!records[0].passed);
+        assert!(!records[0].cgroup_isolated);
+        assert!(records[0].error.is_some());
     }
 }

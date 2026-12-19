@@ -593,6 +593,7 @@ async fn run_browser_action(
         binary_path: binary,
         out_path: out.clone(),
         timeout_ms: 30_000,
+        require_cgroup: false,
     };
     let adapter: Box<dyn BrowserAdapter> = match spec.id.as_str() {
         "google-chrome" | "chrome-headless-shell" => {

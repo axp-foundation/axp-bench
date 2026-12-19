@@ -245,12 +245,13 @@ impl CdpAdapter {
                     biased;
                     res = &mut fixture_fut => break res,
                     _ = sampler.tick() => {
-                        let elapsed_ms = t_total.elapsed().as_millis() as u64;
+                        let elapsed_ns =
+                            u64::try_from(t_total.elapsed().as_nanos()).unwrap_or(u64::MAX);
                         record_memory_snapshot(
                             guard.cgroup.as_ref(),
                             guard.cgroup_isolated,
                             pid,
-                            elapsed_ms,
+                            elapsed_ns,
                             &mut mem_samples,
                             &mut peak_bytes,
                             &mut pss_kib,
@@ -260,12 +261,12 @@ impl CdpAdapter {
                 }
             }
         };
-        let elapsed_ms = t_total.elapsed().as_millis() as u64;
+        let elapsed_ns = u64::try_from(t_total.elapsed().as_nanos()).unwrap_or(u64::MAX);
         record_memory_snapshot(
             guard.cgroup.as_ref(),
             guard.cgroup_isolated,
             pid,
-            elapsed_ms,
+            elapsed_ns,
             &mut mem_samples,
             &mut peak_bytes,
             &mut pss_kib,
