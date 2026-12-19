@@ -1,0 +1,30 @@
+//! Browser benchmark harness (`R0`) for reproducible engine and runtime comparisons.
+//!
+//! Provides a resettable local supplier portal (`B01`-`B03`), pinned benchmark
+//! manifests, Linux cgroup v2 and `smaps_rollup` accounting, paired-repetition
+//! statistics, and environment probing.
+
+pub mod cgroup;
+pub mod manifest;
+pub mod portal;
+pub mod stats;
+
+pub use cgroup::{
+    CgroupError, CpuStat, MemoryEvents, MemorySample, ProcessTreePss, SmapsRollup, TrialAccounting,
+    TrialCgroup, discover_writable_cgroup_parent, integrate_mib_seconds, parse_cpu_stat,
+    parse_memory_events, parse_memory_stat, parse_psi_some_avg10, parse_self_cgroup_v2,
+    parse_smaps_rollup,
+};
+pub use manifest::{
+    BaselineProbe, BaselineSpec, BaselineStatus, BrowserManifest, EnvProbeReport, EnvironmentMeta,
+    FixtureSpec, ManifestError, RunPolicy, probe_environment,
+};
+pub use portal::{
+    B01QueryRecord, B02ActionRecord, B02ActionRequest, B02Row, B03Submission, CatalogRow,
+    FixtureVerdict, ImeEvent, OracleReport, PortalError, PortalState, ResetResponse, portal_router,
+    serve_portal,
+};
+pub use stats::{
+    ConfidenceInterval, SplitMix64, SummaryStats, bootstrap_ci, exclude_warmups, mean, median, p95,
+    percentile, shuffle_paired, summarize, tasks_per_gib_hour,
+};

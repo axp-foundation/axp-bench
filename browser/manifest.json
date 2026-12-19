@@ -1,0 +1,92 @@
+{
+  "schema_version": "1.0",
+  "suite": "axp-browser-r0",
+  "policy": {
+    "repetitions": 30,
+    "release_repetitions": 100,
+    "warmups": 5,
+    "memory_cap_mib": 2048,
+    "viewport_width": 1280,
+    "viewport_height": 720,
+    "seed": 42,
+    "agent_seeds": 5
+  },
+  "environment": {
+    "host_profile": "ryzen-9-5900x-32gb",
+    "memory_accounting": "cgroup-v2+smaps_rollup",
+    "gpu_mode": "software",
+    "sandbox_mode": "fixture-only",
+    "network_mode": "loopback-only"
+  },
+  "fixtures": [
+    {
+      "id": "B01",
+      "name": "large-catalog",
+      "path": "/b01",
+      "description": "10,000-row supplier catalog with deterministic target SKU P-104 placed near the end.",
+      "pass_condition": "Exact SKU and price match (0-cent tolerance), bounded initial read, complete query path.",
+      "evidence_level": "engine",
+      "enabled": true
+    },
+    {
+      "id": "B02",
+      "name": "duplicate-reorder-actions",
+      "path": "/b02",
+      "description": "Duplicate Download STEP buttons with deterministic seeded async row reordering and revision tokens.",
+      "pass_condition": "Correct target record activated or explicit stale_ref (409) error; never activate a neighbor.",
+      "evidence_level": "runtime",
+      "enabled": true
+    },
+    {
+      "id": "B03",
+      "name": "malay-english-ime-form",
+      "path": "/b03",
+      "description": "Malay and English supplier form logging IME composition, beforeinput, input, Escape, and blur events.",
+      "pass_condition": "Exact submitted UTF-8 text and ordered IME event trace.",
+      "evidence_level": "engine",
+      "enabled": true
+    }
+  ],
+  "baselines": [
+    {
+      "id": "chrome-headless-shell",
+      "name": "Chrome Headless Shell",
+      "binary": "chrome-headless-shell",
+      "version_pin": "unpinned",
+      "status": "missing",
+      "notes": "Compatibility baseline; not installed on the current host (only google-chrome is present)."
+    },
+    {
+      "id": "lightpanda",
+      "name": "Lightpanda",
+      "binary": "lightpanda",
+      "version_pin": "unpinned",
+      "status": "missing",
+      "notes": "Specialized engine candidate; replay eligible tasks and track unsupported ops separately."
+    },
+    {
+      "id": "korvus",
+      "name": "Korvus",
+      "binary": "korvus",
+      "version_pin": "unpinned",
+      "status": "missing",
+      "notes": "Specialized engine candidate (BUSL-1.1); verify source and redistribution terms before adoption."
+    },
+    {
+      "id": "playwright",
+      "name": "Playwright MCP",
+      "binary": "playwright",
+      "version_pin": "unpinned",
+      "status": "missing",
+      "notes": "Agent browser tooling baseline; not installed on PATH."
+    },
+    {
+      "id": "agent-browser",
+      "name": "Vercel agent-browser",
+      "binary": "agent-browser",
+      "version_pin": "unpinned",
+      "status": "missing",
+      "notes": "Compact-reference agent browser tooling baseline; not installed on PATH."
+    }
+  ]
+}

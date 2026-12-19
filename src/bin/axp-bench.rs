@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use axp_bench::adapters::gui::serve_gui;
+use axp_bench::browser::{BrowserManifest, probe_environment, serve_portal};
 use axp_bench::engine::SquareEngine;
 use axp_bench::llm::{GrounderChoice, LlmBenchConfig, LlmMode, print_llm_table, run_llm_bench};
 use axp_bench::osworld::{OsworldBenchConfig, OsworldMode, print_osworld_table, run_osworld_bench};
@@ -128,6 +129,34 @@ enum Commands {
         tier2_llm: bool,
         #[arg(long)]
         trajectory_out: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Browser benchmark harness (`R0`): supplier portal, manifest validation, and env probing
+    Browser {
+        #[command(subcommand)]
+        action: BrowserAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BrowserAction {
+    /// Start the resettable local supplier portal (`B01`-`B03`)
+    Portal {
+        #[arg(long, default_value = "127.0.0.1:8788")]
+        addr: SocketAddr,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+    },
+    /// Validate a pinned browser benchmark manifest JSON file
+    CheckManifest {
+        #[arg(long, default_value = "browser/manifest.json")]
+        path: PathBuf,
+    },
+    /// Probe baseline executable availability and cgroup v2 writability
+    ProbeEnv {
+        #[arg(long, default_value = "browser/manifest.json")]
+        manifest: PathBuf,
         #[arg(long, default_value_t = false)]
         json: bool,
     },
@@ -429,6 +458,62 @@ async fn main() {
                 Err(e) => Err(e),
             }
         }
+        Commands::Browser { action } => match action {
+            BrowserAction::Portal { addr, seed } => serve_portal(addr, seed)
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
+            BrowserAction::CheckManifest { path } => match BrowserManifest::load(&path) {
+                Ok(manifest) => {
+                    println!(
+                        "OK: {} (schema {}, {} fixtures, {} baselines)",
+                        manifest.suite,
+                        manifest.schema_version,
+                        manifest.fixtures.len(),
+                        manifest.baselines.len()
+                    );
+                    Ok(())
+                }
+                Err(e) => Err(Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
+            },
+            BrowserAction::ProbeEnv { manifest, json } => match BrowserManifest::load(&manifest) {
+                Ok(loaded) => {
+                    let report = probe_environment(&loaded);
+                    if json {
+                        match serde_json::to_string_pretty(&report) {
+                            Ok(rendered) => {
+                                println!("{rendered}");
+                                Ok(())
+                            }
+                            Err(e) => Err(e.into()),
+                        }
+                    } else {
+                        println!(
+                            "cgroup_v2_writable: {} ({})",
+                            report.cgroup_v2_writable,
+                            report
+                                .cgroup_v2_parent
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|| "none".to_owned())
+                        );
+                        for b in &report.baselines {
+                            println!(
+                                "baseline {:<22} binary={:<22} detected={:?} path={}",
+                                b.id,
+                                b.binary,
+                                b.detected_status,
+                                b.resolved_path
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_else(|| "-".to_owned())
+                            );
+                        }
+                        Ok(())
+                    }
+                }
+                Err(e) => Err(Box::new(e) as Box<dyn std::error::Error + Send + Sync>),
+            },
+        },
     };
 
     if let Err(e) = res {
