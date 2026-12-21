@@ -155,6 +155,8 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "baseline": baseline,
             "fixture": fixture,
             "n": n,
+            "valid_duration_n": len(durations),
+            "excluded_duration_n": len(items) - len(durations),
             "pass_count": pass_count,
             "unsupported_count": unsupported_count,
             "overall_pass_rate": overall_pass_rate,
