@@ -27,7 +27,8 @@ pub use fixtures_b04_b12::{
     sha256_hex,
 };
 pub use fixtures_b13_b15::{
-    B13ReportRequest, B14ReportRequest, B15ReportRequest, FixturesB13B15State,
+    B13_EXPECTED_SECRET, B13ReportRequest, B13SubmitRequest, B14ReportRequest, B15ReportRequest,
+    FixturesB13B15State,
 };
 
 /// Total catalog rows generated for fixture `B01`.

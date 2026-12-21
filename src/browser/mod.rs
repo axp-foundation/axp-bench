@@ -33,10 +33,10 @@ pub use portal::{
     B06NavigateRequest, B07ClickRecord, B07ClickRequest, B08CanvasClickRecord,
     B08CanvasClickRequest, B08ResizeRequest, B09UploadRecord, B09UploadRequest,
     B09VerifyDownloadRequest, B10AckRecord, B10AckRequest, B11DraftRequest, B11HandoffRequest,
-    B11SubmitRecord, B11SubmitRequest, B12OrderRequest, B12ReconcileRequest, B13ReportRequest,
-    B14ReportRequest, B15ReportRequest, CatalogRow, ExtendedFixturesState, FixtureVerdict,
-    FixturesB13B15State, ImeEvent, OracleReport, PortalError, PortalState, ResetResponse,
-    portal_router, serve_portal, sha256_hex,
+    B11SubmitRecord, B11SubmitRequest, B12OrderRequest, B12ReconcileRequest, B13_EXPECTED_SECRET,
+    B13ReportRequest, B13SubmitRequest, B14ReportRequest, B15ReportRequest, CatalogRow,
+    ExtendedFixturesState, FixtureVerdict, FixturesB13B15State, ImeEvent, OracleReport,
+    PortalError, PortalState, ResetResponse, portal_router, serve_portal, sha256_hex,
 };
 pub use runner::{RunConfig, RunnerError, TrialRecord, run_browser_suite};
 pub use stats::{
