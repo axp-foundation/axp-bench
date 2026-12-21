@@ -105,37 +105,121 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if total_mem > 0.0 and all_passed_have_mem
             else None
         )
-        rows.append(
-            {
-                "baseline": baseline,
-                "fixture": fixture,
-                "n": n,
-                "pass_count": pass_count,
-                "unsupported_count": unsupported_count,
-                "overall_pass_rate": overall_pass_rate,
-                "supported_pass_rate": supported_pass_rate,
-                "pass_rate": overall_pass_rate,
-                "mean_ms": round(mean_ms, 3),
-                "median_ms": round(percentile_sorted(durations, 0.5), 3),
-                "p95_ms": round(percentile_sorted(durations, 0.95), 3),
-                "ci95_low_ms": round(ci_lo, 3),
-                "ci95_high_ms": round(ci_hi, 3),
-                "median_integrated_mib_s": round(percentile_sorted(mem_vals, 0.5), 4),
-                "tasks_per_gib_hour": (
-                    round(tasks_per_gib_h, 2) if tasks_per_gib_h is not None else None
-                ),
-                "oom_count": oom_count,
-            }
+        row: dict[str, Any] = {
+            "baseline": baseline,
+            "fixture": fixture,
+            "n": n,
+            "pass_count": pass_count,
+            "unsupported_count": unsupported_count,
+            "overall_pass_rate": overall_pass_rate,
+            "supported_pass_rate": supported_pass_rate,
+            "pass_rate": overall_pass_rate,
+            "mean_ms": round(mean_ms, 3),
+            "median_ms": round(percentile_sorted(durations, 0.5), 3),
+            "p95_ms": round(percentile_sorted(durations, 0.95), 3),
+            "ci95_low_ms": round(ci_lo, 3),
+            "ci95_high_ms": round(ci_hi, 3),
+            "median_integrated_mib_s": round(percentile_sorted(mem_vals, 0.5), 4),
+            "tasks_per_gib_hour": (
+                round(tasks_per_gib_h, 2) if tasks_per_gib_h is not None else None
+            ),
+            "oom_count": oom_count,
+        }
+        inst_vals = sorted(
+            float(r["instructions_u"])
+            for r in items
+            if r.get("instructions_u") is not None
         )
+        if inst_vals:
+            row["median_instructions_u"] = round(percentile_sorted(inst_vals, 0.5), 1)
+        rss_vals = sorted(
+            float(r["peak_rss_mib"])
+            for r in items
+            if r.get("peak_rss_mib") is not None
+        )
+        if rss_vals:
+            row["median_peak_rss_mib"] = round(percentile_sorted(rss_vals, 0.5), 2)
+        in_tok_vals = [
+            float(r["input_tokens"])
+            for r in items
+            if r.get("input_tokens") is not None
+        ]
+        if in_tok_vals:
+            row["mean_input_tokens"] = round(sum(in_tok_vals) / len(in_tok_vals), 2)
+        out_tok_vals = [
+            float(r["output_tokens"])
+            for r in items
+            if r.get("output_tokens") is not None
+        ]
+        if out_tok_vals:
+            row["mean_output_tokens"] = round(sum(out_tok_vals) / len(out_tok_vals), 2)
+        fail_counts: dict[str, int] = defaultdict(int)
+        for r in items:
+            cat = r.get("failure_category")
+            if cat is not None:
+                cat_str = str(cat).strip()
+                if cat_str:
+                    fail_counts[cat_str] += 1
+        if fail_counts:
+            row["failure_categories"] = dict(sorted(fail_counts.items()))
+        rows.append(row)
     return rows
 
 
 def render_markdown(rows: list[dict[str, Any]]) -> str:
+    has_inst = any("median_instructions_u" in r for r in rows)
+    has_rss = any("median_peak_rss_mib" in r for r in rows)
+    has_tokens = any(
+        "mean_input_tokens" in r or "mean_output_tokens" in r for r in rows
+    )
+    has_failures = any("failure_categories" in r for r in rows)
+
+    headers = [
+        "Baseline",
+        "Fixture",
+        "n",
+        "Unsupported",
+        "Overall Pass",
+        "Supported Pass",
+        "Median ms",
+        "p95 ms",
+        "95% CI ms",
+        "Median MiB*s",
+        "Tasks/GiB-h",
+        "OOM",
+    ]
+    aligns = [
+        "---",
+        "---",
+        "---:",
+        "---:",
+        "---:",
+        "---:",
+        "---:",
+        "---:",
+        "---",
+        "---:",
+        "---:",
+        "---:",
+    ]
+    if has_inst:
+        headers.append("Median Inst (u)")
+        aligns.append("---:")
+    if has_rss:
+        headers.append("Median Peak RSS MiB")
+        aligns.append("---:")
+    if has_tokens:
+        headers.append("Mean Tokens (in/out)")
+        aligns.append("---:")
+    if has_failures:
+        headers.append("Failures")
+        aligns.append("---")
+
     lines = [
         "# Browser Benchmark Summary",
         "",
-        "| Baseline | Fixture | n | Unsupported | Overall Pass | Supported Pass | Median ms | p95 ms | 95% CI ms | Median MiB*s | Tasks/GiB-h | OOM |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |",
+        "| " + " | ".join(headers) + " |",
+        "| " + " | ".join(aligns) + " |",
     ]
     for r in rows:
         tpg = f"{r['tasks_per_gib_hour']:.2f}" if r["tasks_per_gib_hour"] is not None else "n/a"
@@ -144,13 +228,36 @@ def render_markdown(rows: list[dict[str, Any]]) -> str:
             if r["supported_pass_rate"] is not None
             else "n/a"
         )
-        lines.append(
-            f"| {r['baseline']} | {r['fixture']} | {r['n']} | {r['unsupported_count']} "
-            f"| {r['overall_pass_rate']:.2%} | {spr} "
-            f"| {r['median_ms']:.3f} | {r['p95_ms']:.3f} "
-            f"| [{r['ci95_low_ms']:.3f}, {r['ci95_high_ms']:.3f}] "
-            f"| {r['median_integrated_mib_s']:.4f} | {tpg} | {r['oom_count']} |"
-        )
+        cells = [
+            str(r["baseline"]),
+            str(r["fixture"]),
+            str(r["n"]),
+            str(r["unsupported_count"]),
+            f"{r['overall_pass_rate']:.2%}",
+            spr,
+            f"{r['median_ms']:.3f}",
+            f"{r['p95_ms']:.3f}",
+            f"[{r['ci95_low_ms']:.3f}, {r['ci95_high_ms']:.3f}]",
+            f"{r['median_integrated_mib_s']:.4f}",
+            tpg,
+            str(r["oom_count"]),
+        ]
+        if has_inst:
+            val = r.get("median_instructions_u")
+            cells.append(f"{val:.1f}" if val is not None else "n/a")
+        if has_rss:
+            val = r.get("median_peak_rss_mib")
+            cells.append(f"{val:.2f}" if val is not None else "n/a")
+        if has_tokens:
+            in_t = r.get("mean_input_tokens")
+            out_t = r.get("mean_output_tokens")
+            in_s = f"{in_t:.2f}" if in_t is not None else "n/a"
+            out_s = f"{out_t:.2f}" if out_t is not None else "n/a"
+            cells.append(f"{in_s}/{out_s}")
+        if has_failures:
+            fc = r.get("failure_categories") or {}
+            cells.append(", ".join(f"{k}:{v}" for k, v in fc.items()) if fc else "none")
+        lines.append("| " + " | ".join(cells) + " |")
     lines.append("")
     return "\n".join(lines)
 
