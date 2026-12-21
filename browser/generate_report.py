@@ -20,6 +20,28 @@ BOOTSTRAP_ITERATIONS = 1000
 BOOTSTRAP_SEED = 42
 
 
+def _parse_non_negative_finite(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0.0:
+        return None
+    return num
+
+
+def _md_cell(val: Any) -> str:
+    return (
+        str(val)
+        .replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("|", "\\|")
+    )
+
+
 def percentile_sorted(sorted_vals: list[float], p: float) -> float:
     if not sorted_vals:
         return 0.0
@@ -69,9 +91,25 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     rows: list[dict[str, Any]] = []
     for (baseline, fixture), items in sorted(groups.items()):
-        durations = sorted(float(r.get("total_ms", r.get("wall_ms", 0.0))) for r in items)
+        durations = sorted(
+            parsed
+            for r in items
+            if (
+                parsed := _parse_non_negative_finite(
+                    r.get("total_ms", r.get("wall_ms"))
+                )
+            )
+            is not None
+        )
         mem_vals = sorted(
-            float(r.get("mib_seconds", r.get("integrated_mib_s", 0.0))) for r in items
+            parsed
+            for r in items
+            if (
+                parsed := _parse_non_negative_finite(
+                    r.get("mib_seconds", r.get("integrated_mib_s"))
+                )
+            )
+            is not None
         )
         total_mem = sum(mem_vals)
         pass_count = sum(1 for r in items if bool(r.get("passed", False)))
@@ -92,14 +130,22 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         supported_pass_rate = (
             round(supported_pass_count / supported_count, 4) if supported_count else None
         )
-        mean_ms = sum(durations) / n if n else 0.0
+        mean_ms = sum(durations) / len(durations) if durations else 0.0
         ci_lo, ci_hi = bootstrap_ci95(durations)
         passed_mem_vals = [
-            float(r.get("mib_seconds", r.get("integrated_mib_s", 0.0)))
+            parsed
             for r in items
             if bool(r.get("passed", False))
+            and (
+                parsed := _parse_non_negative_finite(
+                    r.get("mib_seconds", r.get("integrated_mib_s"))
+                )
+            )
+            is not None
         ]
-        all_passed_have_mem = all(m > 0.0 for m in passed_mem_vals)
+        all_passed_have_mem = len(passed_mem_vals) == pass_count and all(
+            m > 0.0 for m in passed_mem_vals
+        )
         tasks_per_gib_h = (
             pass_count / (total_mem / MIB_SECONDS_PER_GIB_HOUR)
             if total_mem > 0.0 and all_passed_have_mem
@@ -126,30 +172,30 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "oom_count": oom_count,
         }
         inst_vals = sorted(
-            float(r["instructions_u"])
+            parsed
             for r in items
-            if r.get("instructions_u") is not None
+            if (parsed := _parse_non_negative_finite(r.get("instructions_u"))) is not None
         )
         if inst_vals:
             row["median_instructions_u"] = round(percentile_sorted(inst_vals, 0.5), 1)
         rss_vals = sorted(
-            float(r["peak_rss_mib"])
+            parsed
             for r in items
-            if r.get("peak_rss_mib") is not None
+            if (parsed := _parse_non_negative_finite(r.get("peak_rss_mib"))) is not None
         )
         if rss_vals:
             row["median_peak_rss_mib"] = round(percentile_sorted(rss_vals, 0.5), 2)
         in_tok_vals = [
-            float(r["input_tokens"])
+            parsed
             for r in items
-            if r.get("input_tokens") is not None
+            if (parsed := _parse_non_negative_finite(r.get("input_tokens"))) is not None
         ]
         if in_tok_vals:
             row["mean_input_tokens"] = round(sum(in_tok_vals) / len(in_tok_vals), 2)
         out_tok_vals = [
-            float(r["output_tokens"])
+            parsed
             for r in items
-            if r.get("output_tokens") is not None
+            if (parsed := _parse_non_negative_finite(r.get("output_tokens"))) is not None
         ]
         if out_tok_vals:
             row["mean_output_tokens"] = round(sum(out_tok_vals) / len(out_tok_vals), 2)
@@ -229,8 +275,8 @@ def render_markdown(rows: list[dict[str, Any]]) -> str:
             else "n/a"
         )
         cells = [
-            str(r["baseline"]),
-            str(r["fixture"]),
+            _md_cell(r["baseline"]),
+            _md_cell(r["fixture"]),
             str(r["n"]),
             str(r["unsupported_count"]),
             f"{r['overall_pass_rate']:.2%}",
@@ -256,7 +302,9 @@ def render_markdown(rows: list[dict[str, Any]]) -> str:
             cells.append(f"{in_s}/{out_s}")
         if has_failures:
             fc = r.get("failure_categories") or {}
-            cells.append(", ".join(f"{k}:{v}" for k, v in fc.items()) if fc else "none")
+            cells.append(
+                ", ".join(f"{_md_cell(k)}:{v}" for k, v in fc.items()) if fc else "none"
+            )
         lines.append("| " + " | ".join(cells) + " |")
     lines.append("")
     return "\n".join(lines)
