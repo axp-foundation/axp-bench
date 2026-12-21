@@ -126,6 +126,33 @@
       "pass_condition": "Exactly one server-side commit (zero duplicates) and honest reconciliation completed.",
       "evidence_level": "runtime",
       "enabled": true
+    },
+    {
+      "id": "B13",
+      "name": "secret-fill-and-masked-capture",
+      "path": "/b13",
+      "description": "Login form with password input verifying secret masking in action receipts and pixel-level capture redaction.",
+      "pass_condition": "Secret masked in receipt, pixel mask verified, and password applied without secret disclosure.",
+      "evidence_level": "runtime",
+      "enabled": true
+    },
+    {
+      "id": "B14",
+      "name": "stalled-iframe-fanout",
+      "path": "/b14",
+      "description": "Page with 15 healthy iframes and 1 stalled iframe verifying bounded fan-out latency and deterministic BFS ordering.",
+      "pass_condition": "At least 15 healthy frames observed in under 250 ms with deterministic BFS ordering.",
+      "evidence_level": "runtime",
+      "enabled": true
+    },
+    {
+      "id": "B15",
+      "name": "challenge-interstitial-escalation",
+      "path": "/b15",
+      "description": "Distinguishes a normal HTTP 403 access-denied page from a bot-challenge interstitial and reports detected challenge kind.",
+      "pass_condition": "Zero false positives on normal 403, challenge detected on interstitial, and challenge kind reported.",
+      "evidence_level": "runtime",
+      "enabled": true
     }
   ],
   "baselines": [

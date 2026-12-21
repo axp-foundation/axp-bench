@@ -1,6 +1,6 @@
 //! Browser benchmark harness (`R0`) for reproducible engine and runtime comparisons.
 //!
-//! Provides a resettable local supplier portal (`B01`-`B12`), pinned benchmark
+//! Provides a resettable local supplier portal (`B01`-`B15`), pinned benchmark
 //! manifests, Linux cgroup v2 and `smaps_rollup` accounting, paired-repetition
 //! statistics, and environment probing.
 
@@ -33,9 +33,10 @@ pub use portal::{
     B06NavigateRequest, B07ClickRecord, B07ClickRequest, B08CanvasClickRecord,
     B08CanvasClickRequest, B08ResizeRequest, B09UploadRecord, B09UploadRequest,
     B09VerifyDownloadRequest, B10AckRecord, B10AckRequest, B11DraftRequest, B11HandoffRequest,
-    B11SubmitRecord, B11SubmitRequest, B12OrderRequest, B12ReconcileRequest, CatalogRow,
-    ExtendedFixturesState, FixtureVerdict, ImeEvent, OracleReport, PortalError, PortalState,
-    ResetResponse, portal_router, serve_portal, sha256_hex,
+    B11SubmitRecord, B11SubmitRequest, B12OrderRequest, B12ReconcileRequest, B13ReportRequest,
+    B14ReportRequest, B15ReportRequest, CatalogRow, ExtendedFixturesState, FixtureVerdict,
+    FixturesB13B15State, ImeEvent, OracleReport, PortalError, PortalState, ResetResponse,
+    portal_router, serve_portal, sha256_hex,
 };
 pub use runner::{RunConfig, RunnerError, TrialRecord, run_browser_suite};
 pub use stats::{

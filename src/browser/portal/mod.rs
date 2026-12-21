@@ -1,9 +1,10 @@
-//! Resettable local supplier portal HTTP fixture server (`B01`-`B12`) for `axp-bench`.
+//! Resettable local supplier portal HTTP fixture server (`B01`-`B15`) for `axp-bench`.
 //!
 //! All state is deterministically seeded and reset via `POST /__reset`. Ground-truth
 //! expectations and recorded side effects are exposed independently via `GET /__oracle`.
 
 pub mod fixtures_b04_b12;
+pub mod fixtures_b13_b15;
 mod handlers;
 
 use std::error::Error;
@@ -24,6 +25,9 @@ pub use fixtures_b04_b12::{
     B09VerifyDownloadRequest, B10AckRecord, B10AckRequest, B11DraftRequest, B11HandoffRequest,
     B11SubmitRecord, B11SubmitRequest, B12OrderRequest, B12ReconcileRequest, ExtendedFixturesState,
     sha256_hex,
+};
+pub use fixtures_b13_b15::{
+    B13ReportRequest, B14ReportRequest, B15ReportRequest, FixturesB13B15State,
 };
 
 /// Total catalog rows generated for fixture `B01`.
@@ -170,7 +174,7 @@ pub struct ResetResponse {
 /// Per-fixture oracle verdict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixtureVerdict {
-    /// Fixture ID (`B01`-`B12`).
+    /// Fixture ID (`B01`-`B15`).
     pub fixture: String,
     /// Whether the oracle passed without hard failures.
     pub passed: bool,
@@ -209,7 +213,9 @@ pub struct OracleReport {
     pub b03_submissions: Vec<B03Submission>,
     /// Deterministic state and recorded actions for `B04`-`B12`.
     pub ext: ExtendedFixturesState,
-    /// Per-fixture pass/fail verdicts (`B01`-`B12`).
+    /// Deterministic state and recorded reports for `B13`-`B15`.
+    pub b13_b15: FixturesB13B15State,
+    /// Per-fixture pass/fail verdicts (`B01`-`B15`).
     pub verdicts: Vec<FixtureVerdict>,
 }
 
@@ -227,6 +233,7 @@ pub struct PortalState {
     pub(super) b02_actions: Vec<B02ActionRecord>,
     pub(super) b03_submissions: Vec<B03Submission>,
     pub(super) ext: ExtendedFixturesState,
+    pub(super) b13_b15: FixturesB13B15State,
 }
 
 impl PortalState {
@@ -244,6 +251,7 @@ impl PortalState {
             b02_actions: Vec::new(),
             b03_submissions: Vec::new(),
             ext: ExtendedFixturesState::new(seed),
+            b13_b15: FixturesB13B15State::new(),
         };
         state.populate_from_seed();
         state
@@ -282,6 +290,7 @@ impl PortalState {
             self.evaluate_b03(),
         ];
         verdicts.extend(self.ext.evaluate_verdicts());
+        verdicts.extend(self.b13_b15.evaluate_verdicts());
         OracleReport {
             seed: self.seed,
             reset_seq: self.reset_seq,
@@ -297,6 +306,7 @@ impl PortalState {
             b03_expected_english: B03_EXPECTED_ENGLISH.to_owned(),
             b03_submissions: self.b03_submissions.clone(),
             ext: self.ext.clone(),
+            b13_b15: self.b13_b15.clone(),
             verdicts,
         }
     }
@@ -353,6 +363,7 @@ impl PortalState {
         self.b02_actions.clear();
         self.b03_submissions.clear();
         self.ext = ExtendedFixturesState::new(self.seed);
+        self.b13_b15 = FixturesB13B15State::new();
     }
 
     fn evaluate_b01(&self, target: &CatalogRow) -> FixtureVerdict {
@@ -490,7 +501,7 @@ pub(super) fn lock_state(state: &SharedPortalState) -> std::sync::MutexGuard<'_,
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Builds the Axum router for the resettable supplier portal (`B01`-`B12`).
+/// Builds the Axum router for the resettable supplier portal (`B01`-`B15`).
 pub fn portal_router(seed: u64) -> Router {
     let state: SharedPortalState = Arc::new(Mutex::new(PortalState::new(seed)));
     let base = Router::new()
@@ -503,7 +514,8 @@ pub fn portal_router(seed: u64) -> Router {
         .route("/b03/submit", post(handlers::handle_b03_submit))
         .route("/__reset", post(handlers::handle_reset))
         .route("/__oracle", get(handlers::handle_oracle));
-    fixtures_b04_b12::attach_routes(base).with_state(state)
+    let with_b04_b12 = fixtures_b04_b12::attach_routes(base);
+    fixtures_b13_b15::attach_routes(with_b04_b12).with_state(state)
 }
 
 /// Binds and serves the resettable supplier portal on `addr`.

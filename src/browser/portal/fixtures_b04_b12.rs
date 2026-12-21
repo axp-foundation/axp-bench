@@ -2253,7 +2253,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(oracle_reset.verdicts.len(), 12);
+        assert_eq!(oracle_reset.verdicts.len(), 15);
         assert!(oracle_reset.ext.b12_committed_ops.is_empty());
         assert!(!verdict_passed(&oracle_reset, "B12"));
 

@@ -581,7 +581,7 @@ mod tests {
         assert!(oracle.b02_actions.is_empty());
         assert_eq!(oracle.b02_reorder_count, 0);
         assert!(oracle.b03_submissions.is_empty());
-        assert_eq!(oracle.verdicts.len(), 12);
+        assert_eq!(oracle.verdicts.len(), 15);
 
         let reset2: ResetResponse = client
             .post(format!("{base}/__reset"))
