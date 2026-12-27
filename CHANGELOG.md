@@ -6,6 +6,9 @@ Entries follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Release
 
 ## [Unreleased]
 
+### Security
+- Updated third-party libraries that had known security problems.
+
 ## [0.1.0] - 2026-12-16
 
 ### Added
