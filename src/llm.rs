@@ -776,6 +776,7 @@ async fn run_axp_cu_local_visual(
     let mut session = AxpReactiveSession::connect_with_caps(client, caps, true).await?;
 
     let mut acc = ActionAccum::default();
+    let warmup_limit = Instant::now() + Duration::from_secs(cfg.duration_secs.max(30));
     let mut warmup_left = cfg.warmup_hits;
     let mut deadline = if warmup_left == 0 {
         Some(Instant::now() + Duration::from_secs(cfg.duration_secs))
@@ -809,6 +810,10 @@ async fn run_axp_cu_local_visual(
         let intent = GroundingIntent::new("green target square");
         let Some(detected) = grounder.ground(&frame, &intent).await? else {
             acc.misses += 1;
+            // Nothing was found before the measured time began, so it may never begin.
+            if deadline.is_none() && Instant::now() >= warmup_limit {
+                return Err("the grounding model found no target during the warm-up".into());
+            }
             continue;
         };
         let cell_w = f64::from(width) / f64::from(GRID_SIZE);

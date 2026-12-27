@@ -85,6 +85,31 @@ class TaskResult:
     thoughts_tokens: int = 0
     tokens: int = 0
     repeat: int = 1
+    error: str = ""
+
+
+def failed_result(mode: str, domain: str, task_id: str, repeat: int, error: str) -> TaskResult:
+    """A run that crashed. It counts as not passed and has no meaningful times."""
+    return TaskResult(
+        mode=mode,
+        domain=domain,
+        task_id=task_id,
+        score=0.0,
+        agent_s=0.0,
+        wall_s=0.0,
+        steps=0,
+        prompt_tokens=0,
+        output_tokens=0,
+        wire_bytes=0,
+        reset_ms=0.0,
+        obs_ms=0.0,
+        llm_ms=0.0,
+        exec_ms=0.0,
+        eval_ms=0.0,
+        other_ms=0.0,
+        repeat=repeat,
+        error=error or "unknown error",
+    )
 
 
 def find_free_port() -> int:
@@ -1110,9 +1135,14 @@ def print_summary(results: list[TaskResult]) -> None:
         rows = [r for r in results if r.mode == mode]
         if not rows:
             continue
-        n = len(rows)
-        avg_score = sum(r.score for r in rows) / n
+        total = len(rows)
+        avg_score = sum(r.score for r in rows) / total
         passed = sum(1 for r in rows if r.score >= 1.0)
+        rows = [r for r in rows if not r.error]
+        if not rows:
+            print(f"{mode:<17} | {avg_score:>9.3f} | {passed:>5}/{total:<6} | every run crashed")
+            continue
+        n = len(rows)
         mean_agent_s = sum(r.agent_s for r in rows) / n
         mean_wall_s = sum(r.wall_s for r in rows) / n
         mean_reset = sum(r.reset_ms for r in rows) / n
@@ -1131,7 +1161,7 @@ def print_summary(results: list[TaskResult]) -> None:
         vs_old = 660.0 / max(mean_wall_s, 0.01)
         vs_sky = 120.0 / max(mean_wall_s, 0.01)
         print(
-            f"{mode:<17} | {avg_score:>9.3f} | {passed:>5}/{n:<6} | {mean_agent_s:>8.2f} | {mean_wall_s:>7.2f} | "
+            f"{mode:<17} | {avg_score:>9.3f} | {passed:>5}/{total:<6} | {mean_agent_s:>8.2f} | {mean_wall_s:>7.2f} | "
             f"{mean_reset:>9.0f} | {mean_obs:>7.0f} | {mean_llm:>7.0f} | {mean_exec:>8.0f} | {mean_eval:>8.0f} | {mean_other:>9.0f} | "
             f"{steps:>10.1f} | {hits_304:>8.1f} | {skip_img:>7.1f} | {a11y_hits:>7.1f} | {toks:>8.0f} | {wbytes:>10.0f} | {mpbytes:>10.0f} | {vs_old:>14.2f}x | {vs_sky:>15.2f}x"
         )
@@ -1347,6 +1377,11 @@ def main() -> int:
                                 f"{rep_prefix}[{mode}] {domain}/{task_cfg.get('id', task_path.stem)}: task failed ({exc})",
                                 file=sys.stderr,
                                 flush=True,
+                            )
+                            results.append(
+                                failed_result(
+                                    mode, domain, task_id, repeat, f"{type(exc).__name__}: {exc}"
+                                )
                             )
                         finally:
                             _flush_results()

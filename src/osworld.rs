@@ -332,18 +332,23 @@ def sum_range(n):
         total += i
     return total
 ";
-    let test = "\
+    fs::write(root.join("calc.py"), calc).unwrap();
+    fs::write(root.join("test_calc.py"), T07_TEST).unwrap();
+}
+
+const T07_TEST: &str = "\
 from calc import sum_range
 assert sum_range(1) == 1
 assert sum_range(5) == 15
 assert sum_range(10) == 55
 print('OK')
 ";
-    fs::write(root.join("calc.py"), calc).unwrap();
-    fs::write(root.join("test_calc.py"), test).unwrap();
-}
 
 fn eval_t07(root: &Path) -> bool {
+    // The agent can write to the test file, so check with the original.
+    if fs::write(root.join("test_calc.py"), T07_TEST).is_err() {
+        return false;
+    }
     std::process::Command::new("python3")
         .arg("test_calc.py")
         .current_dir(root)
@@ -482,9 +487,20 @@ fn exec_write_file(root: &Path, rel: &str, content: &str) -> Result<Value, Strin
     Ok(json!({ "ok": true, "bytes": content.len() }))
 }
 
+/// The answer to a tool call as the model sees it, also when the tool failed.
+fn mcp_tool_output(response: &Value) -> String {
+    match response.get("error") {
+        Some(error) => json!({ "error": error["message"] }).to_string(),
+        None => response["result"].to_string(),
+    }
+}
+
 async fn exec_run_shell(root: &Path, command: &str) -> Result<Value, String> {
     let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c").arg(command).current_dir(root);
+    cmd.arg("-c")
+        .arg(command)
+        .current_dir(root)
+        .kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(10), cmd.output())
         .await
         .map_err(|_| "run_shell timed out after 10s".to_string())?
@@ -971,7 +987,7 @@ async fn run_task_mcp(
             .json()
             .await?;
 
-        let tool_out = serde_json::to_string(&call_resp["result"]).unwrap_or_else(|_| "{}".into());
+        let tool_out = mcp_tool_output(&call_resp);
         if std::env::var_os("AXP_BENCH_DEBUG").is_some() {
             eprintln!(
                 "[debug] turn {turns} model={} tool_out={}",
@@ -1121,6 +1137,28 @@ pub fn print_osworld_table(reports: &[OsworldModeReport]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_sees_why_an_mcp_tool_failed() {
+        let failed =
+            json!({ "error": { "code": -32000, "message": "read_file failed: no such file" } });
+        assert_eq!(
+            mcp_tool_output(&failed),
+            r#"{"error":"read_file failed: no such file"}"#
+        );
+        assert_eq!(
+            mcp_tool_output(&json!({ "result": { "ok": true } })),
+            r#"{"ok":true}"#
+        );
+    }
+
+    #[test]
+    fn an_emptied_test_file_does_not_pass_the_bug_fix_task() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        setup_t07(dir.path());
+        fs::write(dir.path().join("test_calc.py"), "").expect("empty the test");
+        assert!(!eval_t07(dir.path()));
+    }
     use std::collections::BTreeMap;
 
     fn solve_reference(id: &str, root: &Path) {
