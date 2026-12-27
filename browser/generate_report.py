@@ -70,6 +70,14 @@ def bootstrap_ci95(values: list[float], seed: int = BOOTSTRAP_SEED) -> tuple[flo
     return (percentile_sorted(means, 0.025), percentile_sorted(means, 0.975))
 
 
+def _round(value: float | None, digits: int) -> float | None:
+    return None if value is None else round(value, digits)
+
+
+def _fmt(value: float | None, digits: int) -> str:
+    return "n/a" if value is None else f"{value:.{digits}f}"
+
+
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as fh:
@@ -91,9 +99,13 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     rows: list[dict[str, Any]] = []
     for (baseline, fixture), items in sorted(groups.items()):
+        # A run that failed or is not supported has no meaningful time or memory use.
+        measured = [
+            r for r in items if bool(r.get("supported", True)) and bool(r.get("passed", False))
+        ]
         durations = sorted(
             parsed
-            for r in items
+            for r in measured
             if (
                 parsed := _parse_non_negative_finite(
                     r.get("total_ms", r.get("wall_ms"))
@@ -101,7 +113,7 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
             is not None
         )
-        mem_vals = sorted(
+        all_mem_vals = sorted(
             parsed
             for r in items
             if (
@@ -111,7 +123,17 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
             is not None
         )
-        total_mem = sum(mem_vals)
+        total_mem = sum(all_mem_vals)
+        mem_vals = sorted(
+            parsed
+            for r in measured
+            if (
+                parsed := _parse_non_negative_finite(
+                    r.get("mib_seconds", r.get("integrated_mib_s"))
+                )
+            )
+            is not None
+        )
         pass_count = sum(1 for r in items if bool(r.get("passed", False)))
         unsupported_count = sum(1 for r in items if not bool(r.get("supported", True)))
         supported_count = len(items) - unsupported_count
@@ -130,8 +152,8 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         supported_pass_rate = (
             round(supported_pass_count / supported_count, 4) if supported_count else None
         )
-        mean_ms = sum(durations) / len(durations) if durations else 0.0
-        ci_lo, ci_hi = bootstrap_ci95(durations)
+        mean_ms = sum(durations) / len(durations) if durations else None
+        ci_lo, ci_hi = bootstrap_ci95(durations) if durations else (None, None)
         passed_mem_vals = [
             parsed
             for r in items
@@ -162,12 +184,12 @@ def summarize_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "overall_pass_rate": overall_pass_rate,
             "supported_pass_rate": supported_pass_rate,
             "pass_rate": overall_pass_rate,
-            "mean_ms": round(mean_ms, 3),
-            "median_ms": round(percentile_sorted(durations, 0.5), 3),
-            "p95_ms": round(percentile_sorted(durations, 0.95), 3),
-            "ci95_low_ms": round(ci_lo, 3),
-            "ci95_high_ms": round(ci_hi, 3),
-            "median_integrated_mib_s": round(percentile_sorted(mem_vals, 0.5), 4),
+            "mean_ms": _round(mean_ms, 3),
+            "median_ms": _round(percentile_sorted(durations, 0.5) if durations else None, 3),
+            "p95_ms": _round(percentile_sorted(durations, 0.95) if durations else None, 3),
+            "ci95_low_ms": _round(ci_lo, 3),
+            "ci95_high_ms": _round(ci_hi, 3),
+            "median_integrated_mib_s": _round(percentile_sorted(mem_vals, 0.5) if mem_vals else None, 4),
             "tasks_per_gib_hour": (
                 round(tasks_per_gib_h, 2) if tasks_per_gib_h is not None else None
             ),
@@ -283,10 +305,10 @@ def render_markdown(rows: list[dict[str, Any]]) -> str:
             str(r["unsupported_count"]),
             f"{r['overall_pass_rate']:.2%}",
             spr,
-            f"{r['median_ms']:.3f}",
-            f"{r['p95_ms']:.3f}",
-            f"[{r['ci95_low_ms']:.3f}, {r['ci95_high_ms']:.3f}]",
-            f"{r['median_integrated_mib_s']:.4f}",
+            _fmt(r['median_ms'], 3),
+            _fmt(r['p95_ms'], 3),
+            f"[{_fmt(r['ci95_low_ms'], 3)}, {_fmt(r['ci95_high_ms'], 3)}]",
+            _fmt(r['median_integrated_mib_s'], 4),
             tpg,
             str(r["oom_count"]),
         ]

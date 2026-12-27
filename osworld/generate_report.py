@@ -38,7 +38,7 @@ def load_records(path: Path) -> list[dict[str, Any]]:
         return []
     deduped: dict[tuple[str, str, str, int], dict[str, Any]] = {}
     for rec in raw:
-        if not isinstance(rec, dict) or rec.get("error"):
+        if not isinstance(rec, dict):
             continue
         score = rec.get("score")
         if score is None or isinstance(score, bool):
@@ -82,10 +82,18 @@ def fmt_ratio(a: float, b: float) -> str:
     return f"{a / b:.2f}x"
 
 
+def finished(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The runs that did not crash. Only these have meaningful times and sizes."""
+    return [r for r in rows if not r.get("error")]
+
+
 def summarize_mode(rows: list[dict[str, Any]]) -> dict[str, float | int]:
-    n = len(rows)
+    # A crashed run counts as not passed, but it has no meaningful times.
+    total = len(rows)
     passed = sum(1 for r in rows if float(r["score"]) >= 1.0)
-    avg_score = sum(float(r["score"]) for r in rows) / n
+    avg_score = sum(float(r["score"]) for r in rows) / total
+    rows = finished(rows)
+    n = len(rows) or 1
     mean_agent_s = sum(float(r.get("agent_s", 0.0)) for r in rows) / n
     mean_wall_s = sum(float(r.get("wall_s", 0.0)) for r in rows) / n
     mean_steps = sum(int(r.get("steps", 0)) for r in rows) / n
@@ -98,7 +106,7 @@ def summarize_mode(rows: list[dict[str, Any]]) -> dict[str, float | int]:
     ) / n
     mean_bytes = sum(int(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in rows) / n
     return {
-        "n": n,
+        "n": total,
         "passed": passed,
         "avg_score": avg_score,
         "agent_s": mean_agent_s,
@@ -196,7 +204,16 @@ def render_matched_section(
         lines.append(_row("`axp-cu-hybrid` (`v0.2.0` `.docx` overlay)[^1]", o_stats))
 
     lines.append("")
-    if v_stats and h_stats:
+    def _run_key(rec: dict[str, Any]) -> tuple[str, str, int]:
+        return (str(rec["domain"]), str(rec["task_id"]), int(rec["repeat"]))
+
+    # Compare times only over the runs that both modes finished.
+    paired = {_run_key(r) for r in finished(visual_rows)} & {
+        _run_key(r) for r in finished(hybrid_rows)
+    }
+    if paired:
+        v_stats = summarize_mode([r for r in visual_rows if _run_key(r) in paired])
+        h_stats = summarize_mode([r for r in hybrid_rows if _run_key(r) in paired])
         agent_speedup = fmt_ratio(float(v_stats["agent_s"]), float(h_stats["agent_s"]))
         wire_ratio = fmt_ratio(float(v_stats["wire_bytes"]), float(h_stats["wire_bytes"]))
         lines.append(
@@ -223,7 +240,9 @@ def render_matched_section(
     )
 
     def _fmt_bytes_agg(recs: list[dict[str, Any]]) -> str:
-        vals = [float(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in recs]
+        vals = [float(r.get("axp_wire_bytes", r.get("wire_bytes", 0))) for r in finished(recs)]
+        if not vals:
+            return "—"
         if len(vals) == 1:
             return fmt_bytes(vals[0])
         m = sum(vals) / len(vals)
@@ -243,19 +262,19 @@ def render_matched_section(
         o = retest_map.get(("axp-cu-hybrid", dom, tid))
 
         v_score = _fmt_score_agg(v_list) if v_list else "N/A"
-        v_agent = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in v_list]) if v_list else "N/A"
+        v_agent = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in finished(v_list)]) if v_list else "N/A"
         v_bytes = _fmt_bytes_agg(v_list) if v_list else "N/A"
 
         if h_list and o:
             h_score = f"{_fmt_score_agg(h_list)} -> {float(o['score']):.2f}[^1]"
-            h_agent = f"{fmt_mean_std([float(r.get('agent_s', 0.0)) for r in h_list])} ({float(o.get('agent_s', 0.0)):.2f})"
+            h_agent = f"{fmt_mean_std([float(r.get('agent_s', 0.0)) for r in finished(h_list)])} ({float(o.get('agent_s', 0.0)):.2f})"
             h_bytes = (
                 f"{_fmt_bytes_agg(h_list)} "
                 f"({fmt_bytes(float(o.get('axp_wire_bytes', o.get('wire_bytes', 0))))})"
             )
         elif h_list:
             h_score = _fmt_score_agg(h_list)
-            h_agent = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in h_list])
+            h_agent = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in finished(h_list)])
             h_bytes = _fmt_bytes_agg(h_list)
         else:
             h_score = h_agent = h_bytes = "N/A"
@@ -334,6 +353,8 @@ def render_ablation_section(
         passed = sum(1 for sc in scores if sc >= 1.0)
         pct = (100.0 * passed / n) if n else 0.0
         pass_str = f"{passed}/{n} ({pct:.0f}%)"
+        rows = finished(rows)
+        n = len(rows) or 1
         agent_s = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in rows], ".2f")
         wall_s = fmt_mean_std([float(r.get("wall_s", 0.0)) for r in rows], ".2f")
         obs_ms = fmt_mean_std([float(r.get("obs_ms", 0.0)) for r in rows], ".0f")
@@ -387,6 +408,8 @@ def render_ablation_section(
                 passed = sum(1 for sc in scores if sc >= 1.0)
                 pct = (100.0 * passed / n) if n else 0.0
                 pass_str = f"{passed}/{n} ({pct:.0f}%)"
+                rows = finished(rows)
+                n = len(rows) or 1
                 agent_s = fmt_mean_std([float(r.get("agent_s", 0.0)) for r in rows], ".2f")
                 obs_ms = fmt_mean_std([float(r.get("obs_ms", 0.0)) for r in rows], ".0f")
                 llm_ms = fmt_mean_std([float(r.get("llm_ms", 0.0)) for r in rows], ".0f")

@@ -9,6 +9,13 @@ Entries follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Release
 ### Security
 - Updated third-party libraries that had known security problems.
 
+### Fixed
+- Browser timings no longer include runs that failed or are not supported.
+- Desktop task runs that crash now count as failed, and speed is compared only on tasks that both sides finished.
+- The MCP agent now sees why a tool failed, as the AXP agent already did.
+- A task can no longer be passed by editing its own test, and commands that take too long are stopped.
+- A run no longer continues forever when the model finds nothing on the screen.
+
 ## [0.1.0] - 2026-12-16
 
 ### Added
