@@ -39,8 +39,8 @@ axp-proto = "0.10"
 axp-core = "0.10"
 axp-transport = "0.10"
 axp-client = "0.10"
-axp-cu-core = "0.9"
-axp-cu-reactive = { version = "0.9", features = ["remote", "onnx"] }
+axp-cu-core = "0.21"
+axp-cu-reactive = { version = "0.21", features = ["remote", "onnx"] }
 
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }

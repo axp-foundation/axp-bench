@@ -692,6 +692,8 @@ fn build_scenarios(steps: usize, seed: u64) -> Vec<BenchmarkScenario> {
                 name: label.to_string(),
                 text: String::new(),
                 bounds: [40 + col * 190, 72 + row * 52, 164, 36],
+                editable: false,
+                focused: false,
             });
         }
 
@@ -699,6 +701,7 @@ fn build_scenarios(steps: usize, seed: u64) -> Vec<BenchmarkScenario> {
             total_nodes: nodes.len(),
             nodes,
             truncated: false,
+            generation: 0,
         };
 
         let mut rgb = vec![0u8; 32 * 32 * 3];
@@ -727,6 +730,7 @@ fn build_scenarios(steps: usize, seed: u64) -> Vec<BenchmarkScenario> {
             window_id: Some(format!("0x{:08x}", step_idx + 1)),
             app_name: Some(tmpl.app_name.to_string()),
             pid: Some(1000 + step_idx as u32),
+            process_start_time_ms: None,
         };
 
         scenarios.push(BenchmarkScenario {
