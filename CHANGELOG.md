@@ -14,6 +14,7 @@ Entries follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Release
 - Desktop task runs that crash now count as failed, and speed is compared only on tasks that both sides finished.
 - The MCP agent now sees why a tool failed, as the AXP agent already did.
 - A task can no longer be passed by editing its own test, and commands that take too long are stopped.
+- All desktop agents now get the same instructions, waiting time and memory of earlier steps, and every task starts on a fresh desktop. The published desktop results were measured before this change and need to be measured again.
 - A run no longer continues forever when the model finds nothing on the screen.
 
 ## [0.1.0] - 2026-12-16

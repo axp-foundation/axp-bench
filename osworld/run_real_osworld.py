@@ -332,6 +332,26 @@ def action_to_pyautogui(act: dict[str, Any]) -> str:
     return "WAIT"
 
 
+# Every mode waits this long for the screen to settle after an input action.
+INPUT_SETTLE_S = 0.5
+HISTORY_STEPS = 8
+
+
+def recent_steps(history: list[str]) -> str:
+    """The previous steps as every mode shows them to the model."""
+    return "\n".join(history[-HISTORY_STEPS:]) or "(none yet)"
+
+
+def reset_env(env: DesktopEnv, task_cfg: dict[str, Any]) -> Any:
+    """Start a task on a fresh VM, whatever ran before.
+
+    The environment only restores its snapshot when it knows that it was used, and it does
+    not see actions that go through AXP instead of `env.step`.
+    """
+    env.is_environment_used = True
+    return env.reset(task_config=task_cfg)
+
+
 def run_visual_cu(
     env: DesktopEnv,
     task_cfg: dict[str, Any],
@@ -343,7 +363,7 @@ def run_visual_cu(
 ) -> TaskResult:
     t0 = time.monotonic()
     reset_t0 = time.monotonic()
-    obs = env.reset(task_config=task_cfg)
+    obs = reset_env(env, task_cfg)
     reset_ms = (time.monotonic() - reset_t0) * 1000.0
     instruction = task_cfg.get("instruction", "")
     prompt_toks = 0
@@ -357,7 +377,7 @@ def run_visual_cu(
     obs_ms = 0.0
     llm_ms = 0.0
     exec_ms = 0.0
-    last_obs: str | None = None
+    history: list[str] = []
 
     for step in range(1, max_steps + 1):
         steps = step
@@ -365,12 +385,12 @@ def run_visual_cu(
         png = obs.get("screenshot") if isinstance(obs, dict) else None
         if isinstance(png, (bytes, bytearray)):
             axp_wire_bytes += len(png)
-        obs_note = f"Previous observation: {last_obs}\n" if last_obs else ""
         prompt = (
             f"You are controlling an Ubuntu 1920x1080 desktop.\n"
             f"Task: {instruction}\n"
             f"Step {step}/{max_steps}.\n"
-            f"{obs_note}"
+            f"Previous steps:\n{recent_steps(history)}\n"
+            f'Verify the final state before returning action="done".\n'
             f'Return JSON: {{"action": "click"|"double_click"|"type"|"hotkey"|"scroll"|"wait"|"done", '
             f'"x": int, "y": int, "text": str, "keys": [str], "clicks": int}}'
         )
@@ -390,20 +410,20 @@ def run_visual_cu(
 
         if not isinstance(act, dict) or (not act.get("action") and act.get("done") is not True):
             print(f"  [visual-cu step {step}] invalid JSON -> retrying", flush=True)
-            last_obs = (
-                'Invalid/empty JSON response. Return ONLY valid JSON: '
+            history.append(
+                f'step {step}: Invalid/empty JSON response. Return ONLY valid JSON: '
                 '{"action": "click"|"double_click"|"type"|"hotkey"|"scroll"|"wait"|"done", '
                 '"x": int, "y": int, "text": str, "keys": [str], "clicks": int}'
             )
             continue
-        last_obs = None
         if act.get("done") is True and not act.get("action"):
             act = {"action": "done"}
 
         exec_t0 = time.monotonic()
         code = action_to_pyautogui(act)
-        obs, _reward, done, _info = env.step(code, pause=1.0)
+        obs, _reward, done, _info = env.step(code, pause=INPUT_SETTLE_S)
         exec_ms += (time.monotonic() - exec_t0) * 1000.0
+        history.append(f"step {step}: {json.dumps(act)[:200]}")
         if done or code == "DONE":
             break
 
@@ -469,7 +489,7 @@ def run_axp_cu(
         mode = "axp-cu-hybrid"
     t0 = time.monotonic()
     reset_t0 = time.monotonic()
-    env.reset(task_config=task_cfg)
+    reset_env(env, task_cfg)
     reset_ms = (time.monotonic() - reset_t0) * 1000.0
     instruction = task_cfg.get("instruction", "")
 
@@ -883,12 +903,8 @@ def run_axp_cu(
                         a11y_text = json.dumps({"error": str(e)})
                     a11y_section = f"Desktop a11y state: {a11y_text}\n"
 
-            if history:
-                older = history[-8:-1]
-                hist_entries = older + ([last_obs] if last_obs else [])
-                hist_text = "\n".join(hist_entries)
-            else:
-                hist_text = "(none yet)"
+            # The latest step is shown with its full result.
+            hist_text = recent_steps(history[:-1] + [last_obs] if last_obs else history)
             prompt = (
                 f"Task: {instruction}\n"
                 f"Step {step}/{max_steps}.\n"
@@ -901,7 +917,6 @@ def run_axp_cu(
 
             llm_t0 = time.monotonic()
             extra_imgs: list[tuple[bytes, str]] | None = None
-            tb = 1024 if mode == "axp-cu-visual-sota" else None
             if pending_crop is not None:
                 crop_bytes, crop_mime, _ = pending_crop
                 if pending_jpeg is None:
@@ -911,7 +926,6 @@ def run_axp_cu(
                         prompt,
                         image_bytes=crop_bytes,
                         image_mime=crop_mime,
-                        thinking_budget=tb,
                         system_prompt=system_prompt,
                     )
                 else:
@@ -923,7 +937,6 @@ def run_axp_cu(
                         image_bytes=pending_jpeg,
                         image_mime="image/jpeg",
                         extra_images=extra_imgs,
-                        thinking_budget=tb,
                         system_prompt=system_prompt,
                     )
                 pending_crop = None
@@ -934,7 +947,6 @@ def run_axp_cu(
                     prompt,
                     image_bytes=pending_jpeg,
                     image_mime="image/jpeg",
-                    thinking_budget=tb,
                     system_prompt=system_prompt,
                 )
             llm_ms += (time.monotonic() - llm_t0) * 1000.0
@@ -1066,7 +1078,7 @@ def run_axp_cu(
             if "stale_target" in obs_summary:
                 need_jpeg = True
             if tool in ("ui_click", "ui_mouse_drag", "ui_type", "ui_hotkey", "ui_key_press", "ui_scroll"):
-                time.sleep(0.5)
+                time.sleep(INPUT_SETTLE_S)
                 need_jpeg = True
             elif tool == "screen_crop":
                 time.sleep(0.05)

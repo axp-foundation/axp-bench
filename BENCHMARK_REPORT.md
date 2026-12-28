@@ -98,6 +98,7 @@ All micro-benchmarks are measured locally using `fluxbench` with process isolati
 
 ## 5. Honest Limitations & What Still Fails
 
+- **Measured Before the Fairness Fixes** — In these runs Visual CU did not see its previous steps and waited longer after each action than AXP-CU, and the machine may not have been reset between modes. The runner treats all modes the same now, but these numbers were not measured again yet.
 - **GIMP Canvas Gap (0/2 in both modes)** — Freehand canvas and pixel-level image editing in GIMP expose minimal accessibility semantics and require fine-grained multi-step visual feedback that neither mode solved within the step budget.
 - **15-Step Budget Cap** — Long multi-step workflows (such as complex spreadsheet formatting or multi-app chains) can hit the 15-step cap even when individual actions succeed.
 - **Prompt-Token Caching Opportunity** — While wire traffic and model input payload drop by >97%, total prompt tokens per task only drop by ~6–13% because conversation history still accumulates across turns; prefix/prompt caching is an open optimization.
