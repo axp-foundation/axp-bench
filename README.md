@@ -28,6 +28,8 @@
 
 ## Headline Results
 
+> **Note:** The OSWorld and MCP comparisons below were measured before the runner was made fairer. Now every mode sees its previous steps, waits the same time after an action and starts on a fresh machine, and both protocols get the same instructions. These results have to be measured again and may change.
+
 | Benchmark | Baseline | AXP / AXP-CU | Improvement |
 | --- | --- | --- | --- |
 | **OSWorld 2.1 (20 tasks, 10 domains)** | Visual CU: **20.0%** (4/20) | AXP-CU Hybrid: **65.0%** (13/20) | **3.25× higher** (+45 pp) |

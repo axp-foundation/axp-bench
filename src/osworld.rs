@@ -487,6 +487,10 @@ fn exec_write_file(root: &Path, rel: &str, content: &str) -> Result<Value, Strin
     Ok(json!({ "ok": true, "bytes": content.len() }))
 }
 
+/// The strategy text both agents get, so that only the protocol differs between them.
+const AGENT_STRATEGY: &str = "Respond with JSON: {\"action\": \"tool\"|\"done\", \"tool_name\": \"...\", \"arguments_json\": \"{...}\", \"summary\": \"...\"}.\n\
+     Use \"run_shell\" for shell/python tasks when concise. Verify your output, then return action=\"done\".";
+
 /// The answer to a tool call as the model sees it, also when the tool failed.
 fn mcp_tool_output(response: &Value) -> String {
     match response.get("error") {
@@ -818,8 +822,7 @@ async fn run_task_axp(
     let system_prompt = format!(
         "You are an OSWorld workspace agent using AXP. You are inside a workspace directory.\n\
          Available tools (compact axp.index — call `axp.describe` only if you need a schema; workspace tools take: list_dir(path), read_file(path), write_file(path, content), run_shell(command)):\n{index_lines}\n\
-         Respond with JSON: {{\"action\": \"tool\"|\"done\", \"tool_name\": \"...\", \"arguments_json\": \"{{...}}\", \"summary\": \"...\"}}.\n\
-         Use \"run_shell\" for shell/python tasks when concise. Verify your output, then return action=\"done\"."
+         {AGENT_STRATEGY}"
     );
 
     let mut contents = vec![json!({
@@ -922,10 +925,9 @@ async fn run_task_mcp(
 
     let tools_json = serde_json::to_string(&list_resp["result"]["tools"])?;
     let system_prompt = format!(
-        "You are an OSWorld workspace agent using MCP.\n\
+        "You are an OSWorld workspace agent using MCP. You are inside a workspace directory.\n\
          Available tools (MCP tools/list):\n{tools_json}\n\
-         Respond with JSON: {{\"action\": \"tool\"|\"done\", \"tool_name\": \"...\", \"arguments_json\": \"{{...}}\", \"summary\": \"...\"}}.\n\
-         Use \"done\" once the task is complete."
+         {AGENT_STRATEGY}"
     );
 
     let mut contents = vec![json!({
